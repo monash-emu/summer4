@@ -1,0 +1,34 @@
+{
+ "C": {
+  "linear": {
+   "solver_steps": 97,
+   "solver_rejected": 49,
+   "min": 0.05,
+   "max": 0.62
+  },
+  "linear + jump_ts": {
+   "solver_steps": 45,
+   "solver_rejected": 6,
+   "min": 0.05,
+   "max": 0.62
+  },
+  "centred order 2, raw scale": {
+   "solver_steps": 51,
+   "solver_rejected": 9,
+   "min": 0.029371338132920817,
+   "max": 0.633698059332421
+  },
+  "centred order 2, logit scale": {
+   "solver_steps": 54,
+   "solver_rejected": 12,
+   "min": 0.042391797186768596,
+   "max": 0.6329185615429663
+  },
+  "monotone order 1, logit scale": {
+   "solver_steps": 52,
+   "solver_rejected": 12,
+   "min": 0.04999999999999999,
+   "max": 0.6201282245352957
+  }
+ }
+}

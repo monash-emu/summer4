@@ -1,0 +1,226 @@
+<div class="prose">
+<h2>9 · Worked examples you can run today</h2>
+<p>Everything in this section runs now, on plain JAX, diffrax and numpyro, using a small reference module, <code>smooth.py</code>. It holds the <code>Hermite</code> spec and its four rules, <code>ramp</code>, <code>staircase</code> and <code>window</code>, and the glue described in §11. It is what the proposed <code>summer4.interp</code> nodes would compute, written as functions. Section 10 shows the same models in the proposed summer4 API.</p>
+<p>The three examples share one SIR solve: Tsit5 with summer4's tolerances, daily incidence from a cumulative-infections state, Poisson or negative-binomial observations, NUTS with two chains of 200 warmup and 200 draws and a tree depth cap of 6. That is short of a production run, but enough to show divergences, mixing and R-hat differ between the choices.</p>
+<pre><code>import diffrax, jax, jax.numpy as jnp
+import numpyro, numpyro.distributions as dist
+from smooth import (Hermite, centred, monotone, ramp, staircase, window,
+                    with_jumps, solver_guard, random_walk, ordered_times, window_times)
+
+jax.config.update("jax_enable_x64", True)
+PID = diffrax.PIDController(rtol=1e-6, atol=1e-9)
+
+def solve_sir(beta, args, *, days, pop, i0, gamma=0.2, controller=PID):
+    def rhs(t, y, a):
+        s, i, _ = y
+        inf = beta(t, a) * s * i
+        return jnp.stack([-inf, inf - gamma * i, inf])      # last state: cumulative infections
+    sol = diffrax.diffeqsolve(
+        diffrax.ODETerm(rhs), diffrax.Tsit5(), t0=0.0, t1=float(days), dt0=0.5,
+        y0=jnp.array([1 - i0 / pop, i0 / pop, 0.0]), args=args,
+        saveat=diffrax.SaveAt(ts=jnp.arange(days + 1.0)),
+        stepsize_controller=controller,
+        max_steps=4096, throw=False,                        # a failed solve must not abort NUTS
+    )
+    incidence = jnp.maximum(jnp.diff(sol.ys[:, 2]) * pop, 1e-9)
+    return incidence, sol</code></pre>
+</div>
+
+<div class="prose">
+<h3>9.1 · A random-walk Rt</h3>
+<p>Log-Rt has a knot every 14 days. The knot values are a non-centred Gaussian random walk, and the curve between them is <code>Hermite(order=2, derivs=centred)</code> on the log scale: C2 in time, linear in the knot values, and positive after <code>exp</code>. The knot derivatives depend only on the draw, so they are computed once per draw and passed into the vector field.</p>
+<pre><code>KNOTS = jnp.arange(0.0, 141.0, 14.0)              # 11 knots over 140 days
+rt_curve = Hermite(order=2, derivs=centred)
+
+def model(cases):
+    log_rt = random_walk("log_rt", KNOTS.shape[0],
+                         loc=dist.Normal(jnp.log(1.3), 0.5),
+                         scale=dist.HalfNormal(0.3))
+    D = rt_curve.knot_derivatives(KNOTS, log_rt)   # once per draw, not once per step
+
+    def beta(t, a):
+        return 0.2 * jnp.exp(rt_curve(t, KNOTS, log_rt, D))
+
+    inc, sol = solve_sir(beta, None, days=140, pop=2e5, i0=20.0)
+    inc = solver_guard("solve_ok", sol, inc)       # failed solve -> rejected proposal
+    numpyro.sample("obs", dist.NegativeBinomial2(inc, 10.0), obs=cases)
+
+# The knot increments are strongly correlated a posteriori: adapt a dense mass matrix.
+mcmc = MCMC(NUTS(model, target_accept_prob=0.85, max_tree_depth=6, dense_mass=True,
+                 init_strategy=init_to_median()),
+            num_warmup=200, num_samples=200, num_chains=2)
+mcmc.run(jax.random.PRNGKey(0), cases, extra_fields=("diverging", "num_steps"))</code></pre>
+<p>Swapping the interpolant is a one-line change (<code>Hermite(order=0)</code> for linear, or the cosine blend). Fitting the same synthetic epidemic, in which the true Rt is a smooth wave, with each choice:</p>
+</div>
+<figure>
+  <div class="plot">{{fig9_randomwalk_fit}}</div>
+  <figcaption><b>Figure 8.</b> {{B_CAPTION}}</figcaption>
+</figure>
+{{B_TABLE}}
+<div class="prose">
+<p>{{B_TEXT}}</p>
+<p>Other random processes follow the same pattern: interpolate an unconstrained quantity, then map it. Use <code>exp</code> for rates, a logistic for proportions (case detection, coverage) and a softmax for shares. A process that should drift rather than wander, such as a trend in reporting, can use the same knots with an AR(1) or second-order random walk in place of <code>random_walk</code>: the interpolant does not care how its knot values were drawn.</p>
+</div>
+
+<div class="prose">
+<h3>9.2 · A calibrated intervention</h3>
+<p>The window from §7, now calibrated with NUTS. The start has a flat prior on days 10 to 50, and the duration is log-normal around 30 days. Writing the end as <code>start + duration</code> keeps the window the right way round without a constraint. Four variants: the hard indicator, the hard indicator with the calibrated times passed to diffrax as <code>jump_ts</code>, an order-2 ramp of fixed width 7 days, and the same ramp with its width calibrated.</p>
+<pre><code>def model(cases, kind="ramp"):
+    beta0 = numpyro.sample("beta0", dist.LogNormal(jnp.log(0.4), 0.5))
+    effect = numpyro.sample("effect", dist.Beta(2.0, 2.0))
+    start, end = window_times("win", start=dist.Uniform(10.0, 50.0),
+                              duration=dist.LogNormal(jnp.log(30.0), 0.4))
+    # LogNormal(log 7, 0.4) written non-centred, so every initial width is near 7 days
+    width = numpyro.deterministic(
+        "width", 7.0 * jnp.exp(0.4 * numpyro.sample("width_z", dist.Normal(0.0, 1.0))))
+
+    if kind == "ramp":
+        on = lambda t: window(t, start, end, width, order=2)
+        controller = PID
+    else:                                   # hard indicator: only safe with jump_ts
+        on = lambda t: jnp.where((t > start) &amp; (t &lt; end), 1.0, 0.0)
+        controller = with_jumps(PID, jnp.stack([start, end]))
+
+    beta = lambda t, a: beta0 * (1.0 - effect * on(t))
+    inc, sol = solve_sir(beta, None, days=100, pop=1e5, i0=20.0, controller=controller)
+    inc = solver_guard("solve_ok", sol, inc)
+    numpyro.sample("obs", dist.Poisson(inc), obs=cases)</code></pre>
+</div>
+<figure>
+  <div class="plot">{{fig8_intervention}}</div>
+  <figcaption><b>Figure 9.</b> {{A_CAPTION}}</figcaption>
+</figure>
+{{A_TABLE}}
+<div class="prose">
+<p>{{A_TEXT}}</p>
+<p>Several calibrated changes are a staircase. Its change times need no ordering for the curve to be valid. They do need it for the posterior: with free times, swapping two (time, step) pairs gives the same curve, so the posterior has one copy of each mode per ordering. <code>ordered_times</code> draws increasing times as a Dirichlet split of the interval:</p>
+<pre><code>times = ordered_times("change", low=0.0, high=140.0, n=3)       # increasing by construction
+levels = numpyro.sample("contact", dist.LogNormal(0.0, 0.5).expand([4]).to_event(1))
+contact = lambda t: staircase(t, times, levels, width=7.0)      # levels[0] .. levels[3]</code></pre>
+</div>
+
+<div class="prose">
+<h3>9.3 · Interpolated input data</h3>
+<p>Inputs that come from data are not calibrated, but their smoothness still sets how hard the solver works. Here a proportion of infectious people isolated is reported on nine dates, and transmission is <code>0.45 · (1 − p(t))</code>. Proportions belong on the logit scale, so the interpolant cannot leave (0, 1):</p>
+<pre><code>T = jnp.array([0., 14., 28., 35., 42., 70., 98., 126., 140.])
+P = jnp.array([.05, .05, .30, .55, .60, .60, .62, .40, .38])
+logit = lambda p: jnp.log(p) - jnp.log1p(-p)
+
+p_iso = lambda t: jax.nn.sigmoid(Hermite(1, monotone)(t, T, logit(P)))
+beta = lambda t, a: 0.45 * (1.0 - p_iso(t))
+
+# Linear interpolation of the same data is only C0: give diffrax the knots.
+p_lin = lambda t: Hermite(0)(t, T, P)
+controller = with_jumps(PID, T[1:-1])</code></pre>
+</div>
+<figure>
+  <div class="plot">{{fig10_inputdata}}</div>
+  <figcaption><b>Figure 10.</b> {{C_CAPTION}}</figcaption>
+</figure>
+{{C_TABLE}}
+<div class="prose">
+<p>{{C_TEXT}}</p>
+<p>For a table of inputs (one column per age group, say), <code>Hermite</code> takes <code>ys</code> of shape <code>(knots, columns)</code> and applies the rule down each column, so one call interpolates the whole table. Noisy data is a separate question: an interpolant reproduces every wiggle in the data, and if the wiggles are noise the right tool is a smoothing fit (or a random walk with an observation model, as in 9.1), not a smoother interpolant.</p>
+</div>
+
+<div class="prose">
+<h2>10 · The same models in the proposed summer4 API</h2>
+<p>None of this exists yet; it is how the examples would read with <code>summer4.interp</code>. The differences from §9 are what summer4 would do for the user. Knot derivatives become a parameter-only node that hoists at run start, so there is no <code>D</code> plumbing. The diffrax backend collects jump times from C0 nodes itself. <code>BayesianModel</code> already turns a failed solve into a rejected draw.</p>
+<h3>Random-walk Rt</h3>
+<pre><code>import numpy as np
+import numpyro.distributions as dist
+from summer4 import FlowModel, Param, Property, PropertyMap, Time, TransitionFlow, exp
+from summer4 import interp                                        # proposed
+from summer4.epi import FOIKind, ForceOfInfection
+from summer4.epi.calibration import BayesianModel, NumpyroPrior
+
+KNOTS = np.arange(0.0, 141.0, 14.0)
+state = Property("state", ("S", "I", "R"))
+model = FlowModel(PropertyMap.from_property(state))
+
+rt_curve = interp.Hermite(order=2, derivs=interp.centred)         # reusable, hashable spec
+rt = exp(rt_curve(Time(), KNOTS, Param("log_rt")))                  # one array-valued parameter
+model.add_flow(TransitionFlow("infection", state["S"], state["I"],
+    ForceOfInfection("infection", infectious=state["I"], kind=FOIKind.FREQUENCY,
+                     contact_rate=rt * Param("recovery"))))
+model.add_flow(TransitionFlow("recovery", state["I"], state["R"], Param("recovery")))
+
+def prepare(p):                                                   # run stage: once per draw
+    steps = jnp.concatenate([jnp.zeros(1), jnp.cumsum(p["log_rt_z"])])
+    return {**p, "log_rt": p["log_rt_loc"] + p["log_rt_scale"] * steps}
+
+cm = model.compile(prepare_fn=prepare)
+bm = BayesianModel(
+    cm, {"recovery": 0.2},
+    priors=(
+        NumpyroPrior("log_rt_loc", dist.Normal(np.log(1.3), 0.5)),
+        NumpyroPrior("log_rt_scale", dist.HalfNormal(0.3)),
+        NumpyroPrior("log_rt_z", dist.Normal(0.0, 1.0).expand([len(KNOTS) - 1]).to_event(1)),
+    ),
+    targets=incidence_targets,              # daily incidence, as in notebook 34 (cumulative flows)
+    run_kwargs=dict(t0=0.0, t1=140.0, dt=1.0, solver="tsit5", rtol=1e-6, atol=1e-9),
+)
+run = bm.sample("nuts", num_warmup=200, num_samples=200, num_chains=2)</code></pre>
+<p>New in the proposal: <code>Hermite</code> accepts one array-valued expression (<code>Param("log_rt")</code>) for its values as well as a tuple of scalar expressions.</p>
+
+<h3>Interventions</h3>
+<pre><code>start, duration, width = Param("start"), Param("duration"), Param("width")
+on = interp.ramp(Time(), start, width) * (1 - interp.ramp(Time(), start + duration, width))
+beta = Param("beta0") * (1 - Param("effect") * on)
+
+# A staircase with three calibrated change times (ordered in prepare_fn or by their priors)
+contact = Param("c0") + sum(
+    (Param(f"c{i + 1}") - Param(f"c{i}")) * interp.ramp(Time(), Param(f"t{i}"), 7.0)
+    for i in range(3)
+)
+
+priors = (
+    Uniform("start", 10.0, 50.0),
+    NumpyroPrior("duration", dist.LogNormal(np.log(30.0), 0.4)),
+    NumpyroPrior("width", dist.LogNormal(np.log(7.0), 0.4)),
+    Beta("effect", 2.0, 2.0),
+)</code></pre>
+<p>Existing <code>step(Time(), (Param("start"),), (1.0, 0.3))</code> models keep working: the diffrax backend passes the evaluated breakpoint to <code>jump_ts</code>, so their gradients become correct, and calibration warns that the breakpoint is a parameter and points to <code>interp.ramp</code>.</p>
+
+<h3>Interpolated input data</h3>
+<pre><code>from summer4 import exp, log
+from summer4.data import Data
+
+shape = interp.Hermite(order=1, derivs=interp.monotone)
+
+# A proportion: interpolate on the logit scale, map back with a logistic
+logit_iso = Data.from_series(np.log(iso / (1 - iso)), epoch).interp(shape)
+p_iso = 1 / (1 + exp(-logit_iso))
+
+# A rate table, one column per age group: interpolate log rates
+log_deaths = Data.table(years, np.log(deaths), over=age).interp(
+    interp.Hermite(order=2, derivs=interp.centred))
+model.add_flow(ExitFlow("die", alive["Y"], exp(log_deaths)))</code></pre>
+<p><code>Data.interp</code> and <code>TableData.interp</code> take the spec where they take <code>kind=</code> today, and the string kinds stay as aliases.</p>
+</div>
+
+<div class="prose">
+<h2>11 · Glue for diffrax and numpyro</h2>
+<p>The extra code that makes smooth inputs and gradient-based samplers work together. Each item is in <code>smooth.py</code> for the plain JAX path; the last column says what summer4 already does or would take over.</p>
+</div>
+<div class="tablewrap">
+<table>
+  <thead><tr><th>Piece</th><th>What it does</th><th>Why</th><th>summer4</th></tr></thead>
+  <tbody>
+    <tr><td><code>solver_guard</code></td><td>Solve with <code>throw=False</code> and a modest <code>max_steps</code>. When the solve fails, add −∞ to the log density and replace the outputs with finite values.</td><td>Early warmup proposals can be extreme (here, Rt in the thousands). Without the guard, one stiff proposal raises and aborts the whole run; this happened in the first attempt at 9.1.</td><td>Done: the diffrax backend defaults to <code>throw=False</code> and <code>BayesianModel</code> maps a non-finite log-likelihood to −10³⁰.</td></tr>
+    <tr><td><code>with_jumps</code></td><td>Wraps the step-size controller in <code>diffrax.ClipStepSizeController(controller, jump_ts=…)</code>. The times may be traced.</td><td>Steps land exactly on C0 points. Gradients through calibrated hard steps become correct, and linear knots stop causing rejected steps (9.3).</td><td>Proposed: collect C0 breakpoints automatically and wrap the user's controller.</td></tr>
+    <tr><td><code>knot_derivatives</code></td><td>Computes the rule's knot derivatives once per draw and passes them to the vector field.</td><td>The <code>spline</code> rule is a tridiagonal solve, so per step it would cost one solve per stage.</td><td>Proposed: a <code>KnotDerivs</code> node, hoisted by the existing run-stage rule.</td></tr>
+    <tr><td><code>random_walk</code></td><td>Non-centred: samples standard-normal increments and scales them.</td><td>The centred form has a funnel between the walk's scale and its knots, which NUTS handles badly.</td><td>A <code>prepare_fn</code> plus vector <code>NumpyroPrior</code> sites (10).</td></tr>
+    <tr><td><code>window_times</code></td><td>Samples start and duration; end = start + duration.</td><td>Keeps the window the right way round without a constraint that would cut the posterior.</td><td>Rate arithmetic (<code>start + duration</code>).</td></tr>
+    <tr><td><code>ordered_times</code></td><td>Increasing times as a Dirichlet split of an interval.</td><td>Removes label switching in staircases, and keeps calibrated Hermite knot times in order (the evaluator assumes sorted knots).</td><td>A <code>prepare_fn</code>, or a proposed helper.</td></tr>
+    <tr><td>Scale maps</td><td>Interpolate log rates and logit proportions, then map back.</td><td>Positivity and bounds come from the map, so any rule (even <code>spline</code>) is safe.</td><td>Rate expressions (<code>exp</code>, <code>log</code>).</td></tr>
+    <tr><td>Width priors</td><td>Log-normal priors on ramp widths, written non-centred: <code>width = 7·exp(0.4·z)</code>, <code>z ~ Normal(0, 1)</code>.</td><td>As the width goes to zero the hard step returns, with the sawtooth gradient of §7. With the plain log-normal site, <code>init_to_uniform</code> started chains at widths of 0.2 to 4.5 days; both chains stuck near 0.3 days, below the observation interval.</td><td>Ordinary priors; Candidates choose starts from the prior.</td></tr>
+    <tr><td>Initialisation</td><td><code>init_to_median</code> for random walks rather than <code>init_to_uniform</code>; explicit starts when comparing models.</td><td>A uniform draw on the unconstrained scale of every increment can make exp(log Rt) explode before warmup starts. With random starts, chains of multimodal window models land in different modes.</td><td>Candidates and multistart already choose starts.</td></tr>
+    <tr><td>Dense mass matrix</td><td><code>NUTS(..., dense_mass=True)</code> for random walks.</td><td>Knot increments are strongly correlated after conditioning on data. With a diagonal mass matrix the order-2 random walk ran at the tree-depth cap and did not mix (R-hat 2.8); dense mass brought it to about 1.1 with the same draws.</td><td>Passed through: summer4 takes the user's <code>NUTS</code> object.</td></tr>
+    <tr><td>Fixed-step Euler</td><td>Keep <code>dt ≤ width / 4</code> for ramps; never use hard steps with calibrated times.</td><td>Euler cannot use <code>jump_ts</code>; a hard step on a fixed grid has a gradient of zero (§7).</td><td>Proposed: warn on calibrated breakpoints in C0 nodes.</td></tr>
+  </tbody>
+</table>
+</div>
+<div class="prose">
+<p>Two settings matter less than they might seem. Reverse mode (diffrax's default <code>RecursiveCheckpointAdjoint</code>) is the right adjoint for 10 to 20 knot parameters; forward mode only pays for a handful. And float64 is assumed throughout; summer4 already defaults to it.</p>
+</div>
