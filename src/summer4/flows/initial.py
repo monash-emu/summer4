@@ -321,6 +321,9 @@ def _validate_weights(split: Split, prop: Property) -> tuple[tuple[str, ...] | N
             if extra:
                 parts.append(f"extra {sorted(extra)}")
             raise ValueError(f"Split on {prop.name!r}: mapping keys {'; '.join(parts)}.")
+        # The weight table is indexed by trait code, so stack it in the property's trait
+        # order, not the mapping's insertion order.
+        keys = tuple(prop.traits)
         n_rem = sum(1 for v in weights.values() if isinstance(v, _Remainder))
         if n_rem > 1:
             raise ValueError(f"Split on {prop.name!r}: at most one REMAINDER allowed.")
