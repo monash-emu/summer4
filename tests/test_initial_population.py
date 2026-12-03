@@ -360,6 +360,49 @@ def test_normalize_true() -> None:
     np.testing.assert_allclose(float(y[pmap.select(age["b"])][0]), 75.0)
 
 
+@pytest.mark.parametrize(
+    "weights",
+    [
+        {"old": 0.3, "young": 0.7},
+        {"old": 0.3, "young": REMAINDER},
+        {"young": REMAINDER, "old": 0.3},
+    ],
+)
+def test_mapping_weights_follow_trait_order(weights: dict[str, Any]) -> None:
+    """Mapping weights land on their traits whatever order the keys are written in."""
+    age = Property("age", ("young", "old"))
+    pmap = PropertyMap.from_property(age)
+    plan = InitialPopulation({Everything(): 100.0}, splits=(Split(age, weights),)).compile(pmap)
+    y = np.asarray(plan.evaluate({}).data)
+    np.testing.assert_allclose(float(y[pmap.select(age["young"])][0]), 70.0)
+    np.testing.assert_allclose(float(y[pmap.select(age["old"])][0]), 30.0)
+
+
+def test_mapping_weights_follow_trait_order_dynamic_normalized() -> None:
+    """Out-of-order keys with a run-stage weight and normalize=True, three traits."""
+    age = Property("age", ("0", "5", "15"))
+    pmap = PropertyMap.from_property(age)
+    plan = InitialPopulation(
+        {Everything(): 100.0},
+        splits=(Split(age, {"15": 1.0, "0": Param("w0"), "5": 3.0}, normalize=True),),
+    ).compile(pmap)
+    y = np.asarray(plan.evaluate({"w0": 6.0}).data)
+    for trait, expected in (("0", 60.0), ("5", 30.0), ("15", 10.0)):
+        np.testing.assert_allclose(float(y[pmap.select(age[trait])][0]), expected)
+
+
+def test_mapping_key_order_shares_digest() -> None:
+    """The same weights in a different key order compile to the same plan digest."""
+    age = Property("age", ("young", "old"))
+    pmap = PropertyMap.from_property(age)
+
+    def digest(weights: dict[str, float]) -> bytes:
+        plan = InitialPopulation({Everything(): 1.0}, splits=(Split(age, weights),))
+        return plan.compile(pmap).digest_bytes()
+
+    assert digest({"young": 0.7, "old": 0.3}) == digest({"old": 0.3, "young": 0.7})
+
+
 def test_model_wiring() -> None:
     state = Property("state", ("Y",))
     pmap = PropertyMap.from_property(state)
