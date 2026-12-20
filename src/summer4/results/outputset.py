@@ -23,8 +23,9 @@ from dataclasses import dataclass
 from typing import Any, ClassVar, Literal
 
 from summer4.flows.rates import RateOps
-from summer4.jax.propertydata import PropertyData
 from summer4.properties import Property, Trait
+from summer4.results.expr import OUTPUT_CALLS, _is_numeric
+from summer4.results.expr import apply_deferred as _apply_deferred
 from summer4.results.output import Output
 from summer4.results.plan import (
     Compartments,
@@ -39,20 +40,7 @@ from summer4.results.result import Result
 from summer4.selectors import Dest, Selector, Source
 
 _LEAF_TYPES = (Compartments, FlowMass, SavedExpr, GroupedOutput)
-_CALLS = frozenset(
-    {
-        "select",
-        "sum_by",
-        "rolling",
-        "cumsum",
-        "cumulative_integral",
-        "midpoint",
-        "integrate_intervals",
-        "integrate",
-        "at",
-        "at_times",
-    }
-)
+_CALLS = OUTPUT_CALLS
 type _Kind = Literal[
     "leaf",
     "ref",
@@ -66,15 +54,6 @@ type _Kind = Literal[
     "scalar",
     "with_values",
 ]
-
-
-def _is_numeric(value: object) -> bool:
-    import numpy as np
-
-    if isinstance(value, (bool, int, float, np.generic, np.ndarray)):
-        return True
-    module = type(value).__module__
-    return module.startswith("jax") or module.startswith("jaxlib")
 
 
 @dataclass(frozen=True, slots=True)
@@ -286,38 +265,6 @@ def _leaves(expr: OutputExpr) -> list[Quantity]:
 
 def _same(left: Quantity, right: Quantity) -> bool:
     return left == right
-
-
-def _apply_deferred(fn: Callable[..., Any], args: list[Any], kwargs: dict[str, Any]) -> Any:
-    """Call a ``defer`` function on evaluated arguments and apply its return contract.
-
-    An :class:`Output` is returned as is. Any other value must be an array shaped
-    like the first :class:`Output` argument; it is wrapped with that argument's
-    times and dims. With no :class:`Output` argument (only arrays from
-    :meth:`OutputExpr.array`, numbers and parameters) the value is returned as is.
-    """
-    import jax.numpy as jnp
-
-    result = fn(*args, **kwargs)
-    if isinstance(result, Output):
-        return result
-    label = getattr(fn, "__name__", repr(fn))
-    first = next((value for value in (*args, *kwargs.values()) if isinstance(value, Output)), None)
-    if first is None:
-        return result
-    if isinstance(first.values, PropertyData):
-        want = tuple(jnp.shape(first.values.data))
-    else:
-        want = tuple(jnp.shape(first.values))
-    got = tuple(jnp.shape(result))
-    if got != want:
-        raise TypeError(
-            f"defer({label}) returned an array of shape {got}; it must return an Output "
-            f"or an array of the first Output argument's shape {want}."
-        )
-    if isinstance(first.values, PropertyData):
-        return first._with(values=PropertyData(first.values.pmap, result))
-    return first._with(values=result)
 
 
 def _as_named_array(name: str, value: Any) -> Any:
