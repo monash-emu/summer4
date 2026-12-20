@@ -28,11 +28,14 @@ Rules:
 | `FieldRef`, `Param`, `Params()` | run (leaf) |
 | `StateArray()` | step (leaf) |
 | `Time`, `FlowRef`, `Reduce`, `Capture` | step |
-| `BinOp` | step if any child is step, else run |
+| `BinOp` | the largest stage of its children (`run < step < post`) |
 | `UnaryOp` | same stage as its argument |
-| `Interp` | step if any of breakpoints/values/arg is step, else run |
-| `GaussianPulse` | step if any of arg/centre/width/height is step, else run |
-| any other `RateOps` | `expr.__rate_stage__()` when the node defines it, else **step** (conservative; `ForceOfInfection` stays step). `Defer` is run stage when every argument is |
+| `Interp` | the largest stage of breakpoints/values/arg |
+| `GaussianPulse` | the largest stage of arg/centre/width/height |
+| any other `RateOps` | `expr.__rate_stage__()` when the node defines it, else **step** (conservative; `ForceOfInfection` stays step). `Defer` is the largest stage of its arguments (`join_stages`) |
+| post (`__rate_stage__` returns `"post"`) | no node has this stage until step 37 of the phase-m plan. A flow rate, adjustment or split proportion, an initial-population base value or a weights expression, and `eval_closed` reject it |
+
+`join_stages(*stages)` in `summer4.flows.stages` returns the largest stage (`"run"` for none).
 
 ## Hoisting rule (`build_hoist_table`)
 

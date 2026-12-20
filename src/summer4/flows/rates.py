@@ -490,13 +490,11 @@ class Defer(RateOps):
         object.__setattr__(self, "name", name)
 
     def __rate_stage__(self) -> str:
-        """``step`` if any argument is step-stage, else ``run``."""
-        from summer4.flows.stages import rate_stage
+        """The join of its arguments' stages: ``run`` if none is later than run."""
+        from summer4.flows.stages import join_stages, rate_stage
 
         children = (*self.args, *(value for _, value in self.kwargs))
-        if any(rate_stage(child) == "step" for child in children):
-            return "step"
-        return "run"
+        return join_stages(*(rate_stage(child) for child in children))
 
     def __rate_children__(self) -> tuple[RateOps, ...]:
         return (*self.args, *(value for _, value in self.kwargs))
