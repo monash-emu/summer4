@@ -256,9 +256,13 @@ An `OutputSet` holds the same `RateOps` nodes as a flow rate, with a third stage
 the solve (`run < step < post`). `outputs.ref(name)` and a chain on a save spec
 (`Compartments().sum_by()`) are post-stage nodes. They take the post-op methods of
 `RateOps` (`select`, `sum_by`, `rolling`, `cumsum`, `cumulative_integral`, `midpoint`,
-`integrate_intervals`, `integrate`, `at`, `at_times`, `array`, `scalar`, `with_values`),
+`integrate_intervals`, `integrate`, `at`, `at_times`, `array`, `scalar`, `with_values`,
+`between`, `reduce_by`, `resample`),
 arithmetic, NumPy ufuncs and `defer`; a plain number or array combined with one reaches the
-evaluation as written. A post-op on a run- or step-stage expression raises `TypeError`.
+evaluation as written. A post-op works on any expression that changes over the run, so
+`(Param("b") * Time()).cumulative_integral()` is valid. A post-op on a parameter-only (run-stage)
+expression raises `TypeError` at run time, for example `Param("b").rolling(7)`; mypy does not
+catch it.
 Because those names are methods, a parameter path that ends in one is written
 `Param("x")["at"]`. When a value is assigned, each largest step-stage subtree is saved by the
 solve and the rest is evaluated after it; a parameter-only expression is stored as it is and
@@ -379,64 +383,117 @@ not, because JAX offers no dispatch hook. That is summer2's bargain — write
 `np.*`, get `jnp` execution — and it is a genuine wart, not a design we would
 choose if JAX gave us the option.
 
-## Could we have a better compute graph?
+## The unified idiom
 
-The question contains its own answer, and it is not "adopt computegraph". It is:
-*can the typed-node benefits be kept while collapsing the seven traversals into
-one?* Three shapes, worst to best.
+The question this page started with was whether a better compute graph could keep the benefits
+of typed nodes. The answer that landed (Phase M, roadmap steps 36 to 44, 53 and 54) is not computegraph
+and not tracing. It is one expression type, `RateOps`, used for rates and for outputs, with the
+stage of each node part of the type. The decision history above is why the nodes are typed; this
+section is what they became.
 
-### (a) Generic `Function` node — rejected
+### Three stages
 
-Adding `Function(fn, args)` as a `RateOps` alongside the typed nodes is the
-straight computegraph port. It costs staging (always step), value-identity
-digests (always `id()`), and grouping (always hand-aligned) for every
-expression that uses it. `Transform` already occupies this niche at the
-adjustment layer, with those exact costs, and its `id()` keying is a known
-sharp edge rather than a model to extend.
+Every expression has one of three stages, ordered `run < step < post`:
 
-### (b) Proxy-with-intent — already half-built, worth finishing
+| Stage | Reads | Leaves | When it is evaluated |
+|---|---|---|---|
+| run | parameters, constants | `Const`, `ArrayConst`, `FieldRef`, `Params` | once per run, before the solve |
+| step | time, state, flows | `Time`, `FlowRef`, `Reduce`, `Capture`, `StateArray` | at every vector-field call |
+| post | solved outputs | `Saved`, `OutputRef`, `PostOp`, `PostValue` | once, after the solve |
 
-A typed proxy that records operations while preserving static type information
-is not hypothetical here: `field_refs(Params(), Schema)` is one. It returns something
-`cast` to `Schema`, so mypy and IDE completion see `D.migration.baseline` as its
-declared type, while the runtime value is a `FieldRef(("migration", "baseline"))`
-path. The user writes ordinary attribute access; the framework receives a typed
-node.
+An interior node (`BinOp`, `UnaryOp`, `Defer`, `Item`, `Interp`, and so on) has the largest stage of
+its children, which `join_stages` computes. A slot accepts everything at or below its stage: a
+flow rate takes run and step; an initial population and a likelihood scale take run; an
+`OutputSet` entry takes all three. [run-stages](run-stages.md) has the table and the checks.
 
-Generalising that is the real proposal behind the question. It looks like:
+### Sources are leaves
 
-- **A shape/grouping protocol on nodes** — `GroupedRate` already carries
-  `properties` as *values*. Lifting that to the type level (a generic
-  `Rate[Grouping]`, or at minimum a `__grouping__()` classmethod every node
-  implements) would let `mypy --strict` reject a per-age FOI used where an
-  edge-aligned rate is required, instead of raising at trace time.
-- **One traversal instead of seven.** *Done in step 35 as `rate_children`; see the
-  recommendation below.* Every node already knows its children.
-  A single `__children__()` on `RateOps` would let `_flow_refs`,
-  `_field_paths`, `_collect_capture_meta` and the `build_hoist_table` walk
-  become one generic fold plus a per-node leaf function, cutting the extension
-  surface from six dunders to two (`__children__`, `__rate_bytes__`) and
-  removing four of the silent-default failure modes.
-- **A required, total digest.** Done: `_rate_bytes` raises for a node that does
-  not encode itself, and `register_rate_eval` refuses to register one, so the
-  error lands at the class definition rather than in the numerics.
+What an expression can read is a leaf. `Param("b")` and `field_refs(Params(), Schema)` read
+parameters, and `Time()`, `Reduce(...)`, `FlowRef` and `StateArray()` read the solve. The save
+specs (`Compartments(...)`, `FlowMass(...)`) and `outputs.ref(name)` read what the solve saved.
+Parameters, time, state and `outputs.ref(...)` are `RateOps`. A save spec is not, but it
+becomes a `Saved` leaf as soon as an operator, a NumPy function or a post-op is applied to it, so
+one operator surface (`+ - * / **`, NumPy ufuncs, `exp`, `clip`, indexing with `expr[key]`)
+applies to all of them. A save spec takes the operators too:
+`2 * FlowMass("inf")` and `Param("b") * FlowMass("inf")` build expressions.
 
-That is a refactor of the existing design, not a replacement of it — which is
-the point. The node zoo's problem is *duplicated traversal*, not *typed nodes*.
+### Lifting
 
-### (c) Structural tracing — the bigger idea, not yet justified
+An `OutputSet` stores `RateOps`. When a value is assigned, each largest step-stage subtree is
+replaced by `Saved(SavedExpr(subtree))`, which the solve saves; what remains above it is
+evaluated after the solve by `eval_post`. Because the lifting finds the subtree, a model can
+reuse its own rate as an output: the same `beta_t` is the flow rate and
+`beta_t.cumulative_integral()` is an output. A run-stage expression has nothing to save: it is
+kept as written, evaluated from the parameters, and comes back in `Result.arrays`, so
+`outputs["r0"] = Param("b") / Param("g")` is a valid output (and a `posterior_runs` array).
 
-JAX already has a system for turning arbitrary Python into an inspectable,
-cacheable, stageable program: `jax.make_jaxpr`. A rate could in principle be
-"any traceable callable", traced once at compile to a jaxpr, with staging
-recovered by inspecting which of `t` / `y` the jaxpr actually reads and the
-digest taken over the jaxpr rather than the callable.
+A node object used by two outputs is lifted once and evaluated once per call.
 
-This would genuinely subsume the zoo: arbitrary user code *and* structural
-analysis. It is not proposed as work because the pieces summer4 needs most —
-`FlowRef` topological ordering, `GroupedRate` alignment, `Capture` naming — are
-*framework* concepts that a jaxpr has erased by the time you can read it. A
-jaxpr tells you which arrays were touched, not which flow depends on which.
+### `defer` everywhere
+
+`defer(f)(args...)` is the one door for ordinary Python: the same call works in a flow rate
+(run or step stage, by its arguments), and after the solve (post stage, when an argument is
+`outputs.ref(...)` or a save spec). If `f` returns a tuple, `NamedTuple` or mapping,
+`field_refs(defer(f)(...), Schema)` names each field, and each field can be an output. Typed,
+`defer` returns a `Defer[S]` with the largest stage of its arguments.
+
+### Custom force-of-infection shapes
+
+`ForceOfInfection(kind=custom_kind(fn, *args))` calls `fn(infectious, denominator, *args)` with
+rate-expression arguments, so a custom shape can take parameters that are learned. A bare
+callable `kind` raises `TypeError`.
+
+### Typed stages and their warts
+
+`RateOps` is generic in its stage (`RateOps[Run]`, `RateOps[Step]`, `RateOps[Post]`, markers
+`Run`, `Step`, `Post` exported from `summer4.flows`). `Run` is a subtype of `Step`, which is a
+subtype of `Post`, so a slot typed `RateOps[Step]` refuses a post-solve expression, an initial
+population (`RateOps[Run]`) refuses `Time()`, and a likelihood scale refuses a step expression.
+mypy reports each at the call, before anything runs. It is typing only: every runtime check
+stays and no behaviour changes.
+
+Three warts are worth knowing; none is fought:
+
+1. **The error code depends on context.** An operator written inline in a slot is reported as
+   `[operator]`, through a variable as `[arg-type]`, and inside a dict as `[dict-item]`.
+2. **A post-op on a run-stage receiver is not a type error.** `Param("b").rolling(7)` type-checks,
+   because `RateOps[Run]` is a subtype of `RateOps[Post]`. The runtime check stays: a post-op on a
+   parameter-only (run-stage) expression raises `TypeError` at run time.
+3. **`np.sin(expr)` is `Any`**, a NumPy-stub limit. Write `exp(expr)` or `defer(jnp.sin)(expr)`
+   when the stage should be checked.
+
+The step 43 entry in the CHANGELOG lists the remaining gaps: a `defer` call with save-spec
+arguments is typed post-stage; `TableInterp` is typed `RateOps[Step]` whatever its `arg`; an
+array beside a rate in `maximum` / `minimum` / `clip` type-checks at any stage; the operators on
+save specs take an unchecked operand; and the time-varying helpers (`linear`, `sigmoidal`, `step`,
+`piecewise`, `gaussian_pulse`) carry the stage of their `arg` only when the other arguments are
+numbers (with a rate among the breakpoints or values the result is `Interp[Any]`).
+
+### What it leaves out
+
+These are named in `futureplans/` and are not supported:
+
+- comparisons and `np.where` on expressions (they wait for the smooth-interpolators design);
+- `np.sum` / `np.cumsum` and other array functions on an output expression (use the methods:
+  `.sum_by()`, `.cumsum()`);
+- a lazy maximum or peak;
+- a saved expression grouped by more than one property, or per compartment or per edge;
+- a time-, state- or flow-dependent part saved from underneath an interpolation or pulse node that
+  also reads outputs (for example `linear(outputs.ref("x"), ...)` whose other arguments depend on
+  time). Assigning it raises `TypeError` ("Cannot save the time-, state- or flow-dependent part of
+  this output under a ... node that also reads other outputs"). Assign that part to its own output
+  and read it with `outputs.ref(...)`.
+
+Two flows cannot be subtracted per edge (`FlowMass("a") - FlowMass("b")` on different flows);
+sum each flow first.
+
+### What was ruled out
+
+A generic `Function(fn, args)` node would have cost staging, value-keyed digests and grouping for
+every expression that used it, and `Transform` already shows those costs. Structural tracing
+through `jax.make_jaxpr` would lose the framework concepts that the nodes name (`FlowRef` order,
+`GroupedRate` alignment, `Capture` names). The typed-node design survived: the work of Phase M
+removed the duplicate language, not the nodes.
 
 ## Where this leaves the recommendation
 
@@ -451,8 +508,8 @@ alignment exist at all, and none of those survive a generic `Function`.
    aliases; value-keyed digests and staging are unchanged.
 3. **Done (step 35, CX29).** `rate_children(expr)` in `summer4.flows.rates` is the one
    child walk. `_flow_refs`, `_field_paths`, `_collect_capture_meta`, `rate_stage` and
-   `build_hoist_table` fold over it. It uses the existing name `__rate_children__`
-   rather than `__children__`. The extension dunders now needed are `__rate_bytes__`,
+   `build_hoist_table` fold over it. A node names its children with the
+   `__rate_children__` method. The extension dunders now needed are `__rate_bytes__`,
    plus `__rate_children__` for any node with rate-expression children.
    `ForceOfInfection` defines `__rate_children__`, so a `FlowRef` under it is ordered
    and its parameter-only children hoist.

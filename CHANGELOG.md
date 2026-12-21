@@ -13,6 +13,41 @@ Narrative release notes for the documentation site live in
 
 ### Added
 
+- **Phase M: one lazy idiom for rates and outputs** (roadmap steps 36 to 44, 53 and 54; the
+  per-step entries follow; acceptance notebook
+  `examples/notebooks/27-unified-lazy-idiom.ipynb`). Rates and outputs are one expression type,
+  `RateOps`, with three stages ordered `run < step < post`.
+  - *New spellings.*
+    `join_stages` and `contains_post` (`summer4.flows.stages`), and the post-stage nodes `Saved`,
+    `OutputRef`, `PostOp`, `PostValue` with `as_post` and `eval_post` (`summer4.results.expr`);
+    a post-solve node in a flow rate, adjustment, split proportion, initial population or
+    `eval_closed` is a `ValueError` at `compile` (for `eval_closed`, when it is called). The
+    post-ops are methods of every rate expression and work on any time-dependent expression
+    (`(Param("b") * Time()).cumulative_integral()`), plus `between`, `reduce_by` and `resample`.
+    Save specs take operators and NumPy ufuncs (`2 * FlowMass("inf")`); `expr[key]` builds an
+    `Item`; `Param("b") * FlowMass("inf")` builds an expression. A parameter-only output
+    (`outputs["r0"] = Param("b") / Param("g")`) comes back in `Result.arrays`. `field_refs` reads
+    each field of a `defer`red function that returns a tuple, `NamedTuple` or mapping, so one
+    function can give several outputs. `PosteriorRuns.arrays`, `array_names`,
+    `samples()` from either store and `array_quantiles()` keep outputs that are not one time
+    series. `custom_kind(fn, *args)` (from `summer4.epi`) is a force-of-infection shape that takes
+    rate-expression arguments. `RateOps[Run | Step | Post]` and the markers `Run`, `Step`, `Post`
+    (from `summer4.flows`) let mypy check the stage of every slot.
+  - *Removed, with the replacement.* `OutputExpr` is replaced by the rate-expression nodes:
+    `outputs.ref(name)` and the chains on a save spec return `RateOps`. A bare callable
+    `ForceOfInfection(kind=...)` is replaced by `kind=custom_kind(fn)`. A post-op on an
+    expression that reads time or state no longer raises; a post-op on a parameter-only (run-stage)
+    expression raises `TypeError` at run time, for example `Param("b").rolling(7)`; mypy does not
+    catch it.
+    `posterior_runs` no longer returns a time-free output as a one-point series: read it with
+    `samples()` or `array_quantiles()`. Earlier in this phase (steps 40 and 41) and in step 48, without a deprecation cycle:
+    `derived_fn` and `derived_refs` are replaced by `field_refs(defer(f)(Params(), y=StateArray(),
+    t=Time()), Schema)`, `SaveFn` and `ComputedValue` by `outputs[name] = expr`, the
+    `params_are_static` keyword by the stage of the expression, and InitialPopulation callables by
+    rate expressions.
+  - *Not supported*, each with a note under `futureplans/`: comparisons and `np.where` on
+    expressions, `np.sum` / `np.cumsum` of an output, a lazy maximum or peak, and a saved
+    expression grouped by more than one property.
 - Stage-typed rate expressions (roadmap step 43, closes `CX34`): `RateOps` is generic in its stage,
   `RateOps[Run | Step | Post]`, with markers `Run`, `Step`, `Post` exported from `summer4.flows`. mypy
   now rejects a post-solve expression in a flow rate, adjustment or split proportion, `Time()` in an
