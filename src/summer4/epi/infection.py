@@ -55,6 +55,10 @@ class custom_kind:
     args: tuple[RateOps, ...]
 
     def __init__(self, fn: Callable[..., Any], *args: object) -> None:
+        if not callable(fn):
+            raise TypeError(
+                f"custom_kind needs a function as its first argument, got {type(fn).__name__}."
+            )
         object.__setattr__(self, "fn", fn)
         object.__setattr__(self, "args", tuple(as_rate(arg) for arg in args))
 

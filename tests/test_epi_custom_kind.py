@@ -82,3 +82,9 @@ def test_models_differing_only_in_a_custom_kind_argument_have_different_digests(
 def test_bare_callable_kind_raises() -> None:
     with pytest.raises(TypeError, match=r"custom_kind\(fn\)"):
         _foi(lambda infectious, denominator: infectious / denominator)
+
+
+def test_custom_kind_needs_a_function() -> None:
+    with pytest.raises(TypeError, match="needs a function"):
+        not_a_function: Any = 3
+        custom_kind(not_a_function)
