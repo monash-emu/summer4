@@ -26,6 +26,9 @@ note into `plans/<slug>.plan.md` when it becomes scheduled work.
   centred vs non-centred hierarchies (the funnel) and automated checks for it.
 - [`mcmc-chunk-recompile.md`](mcmc-chunk-recompile.md) — **resolved**: `sample_until`
   maps chains through a cached `pmap` / `jit(vmap)`, so later chunks do not recompile.
+- [`mcmc-chunk-cache-parallel-latest.md`](mcmc-chunk-cache-parallel-latest.md) — on JAX >= 0.11
+  the first sampling chunk under parallel chains compiles once more (pmap input-sharding
+  cache miss); strict xfail in `tests/test_calib_mcmc_chunk_cache.py`.
 
 - [`state-ledgers-flow-integral.md`](state-ledgers-flow-integral.md) — opt-in
   exact flow accumulation via `State.ledgers` (post-hoc trapezoid is not the
