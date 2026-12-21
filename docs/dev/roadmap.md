@@ -332,7 +332,7 @@ core on import, and parallel MCMC chains when the devices allow.
 | 51 | K | CP10 | `feat/output-requests` | `plans/output-requests.plan.md` | all | done | CX49 CX50 |
 | 52 | K | CP11 | `feat/kiribati-gaps` | `plans/kiribati-gaps.plan.md` | all | done | CX51 CX52 CX53 CX54 CX55 CX56 CX58 |
 | 53 | M | CP6 | `feat/post-solve-vocabulary` | `plans/phase-m-revised.plan.md` | Step 53 | done | — |
-| 54 | M | CP6 | `feat/posterior-runs-non-series` | `plans/phase-m-revised.plan.md` | Step 54 | planned | — |
+| 54 | M | CP6 | `feat/posterior-runs-non-series` | `plans/phase-m-revised.plan.md` | Step 54 | done | — |
 <!-- /roadmap:steps -->
 
 `Closes` lists row IDs of {doc}`../evaluation/tb-ports` (and, where a step moves
@@ -3208,6 +3208,18 @@ A custom force-of-infection shape can learn parameters:
 no deprecation cycle. The InitialPopulation half of the original step is already done (step 48
 removed those callables). It lands on `feat/callable-doors` and closes `CX11` and `CX33`.
 
+### What the previous worker left you
+
+Step 54 landed (PR #100): `PosteriorRuns.arrays` / `array_names` / `array_quantiles`. Nothing in
+it touches this step's files. From steps 38 and 53, for this step:
+
+- `OutputExpr` is gone. `defer(f)(...)` always returns a `Defer`; `named(...)` is unchanged.
+- `contains_post` (`flows/stages.py`) is what rejects a post-solve node anywhere in a rate,
+  including under a `ForceOfInfection`. If `custom_kind` holds rate-expression arguments, make
+  sure `ForceOfInfection.__rate_children__` still yields them, so that check and the hoist
+  table see them.
+- Pass pytest explicit paths through `laptop-run.sh`: a bare `pytest -q` runs the whole suite.
+
 ### Worker
 
 Implementer: **haiku** (Claude worker subagent). Checker: **sonnet**. Escalate per [Running a step with tiered
@@ -4115,6 +4127,9 @@ Set step 53 `done`, step 54 `next`.
 ---
 
 ## Step 54 — `feat/posterior-runs-non-series`
+
+**Landed:** feat/posterior-runs-non-series, PR #100 (into `integrate/phase-m`), 2026-12-21.
+**Worker:** Claude sonnet; checker opus; attempts 1 (sonnet), polish (haiku).
 
 ### Summary
 
