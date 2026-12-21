@@ -322,7 +322,7 @@ core on import, and parallel MCMC chains when the devices allow.
 | 41 | M | CP6 | `feat/save-expressions` | `plans/save-expressions.plan.md` | Parts A, B | done | CX31 |
 | 42 | M | CP6 | `feat/callable-doors` | `plans/phase-m-revised.plan.md` | Step 42 | done | CX33 CX11 |
 | 43 | M | CP6 | `feat/typed-stages` | `plans/phase-m-revised.plan.md` | Step 43 | done | CX34 |
-| 44 | M | CP6 | `docs/unified-lazy-idiom` | `plans/phase-m-revised.plan.md` | Step 44 | planned | — |
+| 44 | M | CP6 | `docs/unified-lazy-idiom` | `plans/phase-m-revised.plan.md` | Step 44 | done | — |
 | 45 | M | — | `chore/remove-deprecated-doors` | `plans/unified-lazy-idiom.plan.md` | Step 45 | done | — |
 | 46 | K | CP3 | `feat/calib-posterior-protocol` | `plans/tb-nh-joint-calibration.plan.md` | §4, §5 NH2 | done | CX21 CX22 CX35 |
 | 47 | K | CP7 | `feat/nuts-tuning` | `plans/nuts-tuning.plan.md` | all | done | CX36 CX37 CX38 |
@@ -3376,6 +3376,9 @@ Set step 43 `done`, step 44 `next`.
 ---
 
 ## Step 44 — `docs/unified-lazy-idiom`
+
+**Landed:** docs/unified-lazy-idiom, PR #105 (into `integrate/phase-m`), 2026-12-21. Phase M reaches `main` through the PR from `integrate/phase-m`, which carries the notebook-27 user gate.
+**Worker:** Claude sonnet; checker opus; attempts 2 (sonnet).
 
 ### Summary
 
