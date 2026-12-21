@@ -8,9 +8,9 @@ returns a :class:`PosteriorRuns` that keeps per-draw series for spaghetti plots
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 
@@ -94,15 +94,23 @@ class PosteriorRuns:
         at: float,
         relative: bool = True,
         q: Sequence[float] = (0.025, 0.25, 0.5, 0.75, 0.975),
+        sign: Literal[1, -1] = 1,
     ) -> dict[str, Any]:
-        """Averted-burden quantiles vs ``ref`` at time ``at``.
+        """Quantiles over draws of each scenario's difference from ``ref`` at time ``at``.
 
         ``outputs`` maps a result name (column stem ``X``) to a stored output
-        name. Absolute difference is scenario − ref; relative is that divided
-        by the ref draw. The reference scenario is omitted from the result.
+        name. The difference is ``sign * (scenario - ref)``, per draw; relative
+        is that divided by the ref draw. ``sign=-1`` gives **averted** burden,
+        ``ref - scenario``, positive when the scenario lowers the output.
+        Quantiles do not commute with negation (the 2.5 % quantile of ``-d`` is
+        minus the 97.5 % quantile of ``d``), so ask for the sign you report
+        rather than flipping a frame afterwards. The reference scenario is
+        omitted from the result.
         """
         import pandas as pd
 
+        if sign not in (1, -1):
+            raise ValueError(f"sign must be 1 or -1, got {sign!r}.")
         if ref not in self.series:
             raise KeyError(f"Unknown ref scenario {ref!r}. Known: {list(self.series)}.")
         t_idx = _nearest_time_index(self.times, float(at))
@@ -116,7 +124,7 @@ class PosteriorRuns:
             for result_name, src_name in outputs.items():
                 scen_v = self.samples(scen, src_name)[:, t_idx]
                 ref_v = self.samples(ref, src_name)[:, t_idx]
-                diff = scen_v - ref_v
+                diff = sign * (scen_v - ref_v)
                 cols[result_name] = np.quantile(diff, q_arr, axis=0)
                 if relative:
                     with np.errstate(divide="ignore", invalid="ignore"):
@@ -152,8 +160,19 @@ def _series_1d(output: Any) -> Any:
     )
 
 
-def _as_draw_dict(draws: Any, *, n: int | None, burn_in: int, seed: int) -> dict[str, np.ndarray]:
-    """Normalise InferenceData / Candidates-like / Mapping → constrained site arrays."""
+def _as_draw_dict(
+    draws: Any,
+    *,
+    n: int | None,
+    burn_in: int,
+    seed: int,
+    params_fn: Callable[[Mapping[str, np.ndarray]], Mapping[str, Any]] | None = None,
+) -> dict[str, np.ndarray]:
+    """Normalise InferenceData / Candidates-like / Mapping → constrained site arrays.
+
+    With ``params_fn`` the sites are flattened (no scalar check), subsampled, then
+    mapped once to local scalar parameters; see :meth:`BayesianModel.posterior_runs`.
+    """
     if draws is None:
         raise TypeError(
             "posterior_runs requires draws (InferenceData, MCMCRun, OptimizeRun, Mapping, "
@@ -174,14 +193,17 @@ def _as_draw_dict(draws: Any, *, n: int | None, burn_in: int, seed: int) -> dict
         and isinstance(params_attr, Mapping)
         and not hasattr(draws, "posterior")
     ):
-        return _subsample_mapping(dict(params_attr), n=n, seed=seed)
+        return _finish(dict(params_attr), n=n, seed=seed, params_fn=params_fn)
 
     posterior = getattr(draws, "posterior", None)
     if posterior is not None:
+        if params_fn is not None:
+            flat = _flatten_idata(posterior, burn_in=burn_in)
+            return _finish(flat, n=n, seed=seed, params_fn=params_fn)
         return _draws_from_idata(posterior, n=n, burn_in=burn_in, seed=seed)
 
     if isinstance(draws, Mapping):
-        return _subsample_mapping(dict(draws), n=n, seed=seed)
+        return _finish(dict(draws), n=n, seed=seed, params_fn=params_fn)
 
     raise TypeError(
         "posterior_runs draws must be an arviz.InferenceData, a Mapping of "
@@ -189,21 +211,48 @@ def _as_draw_dict(draws: Any, *, n: int | None, burn_in: int, seed: int) -> dict
     )
 
 
-def _draws_from_idata(
-    posterior: Any,
+def _finish(
+    raw: Mapping[str, Any],
     *,
     n: int | None,
-    burn_in: int,
     seed: int,
+    params_fn: Callable[[Mapping[str, np.ndarray]], Mapping[str, Any]] | None,
 ) -> dict[str, np.ndarray]:
+    """Subsample ``raw``; with ``params_fn``, map it to local scalar parameters."""
+    sub = _subsample_mapping(raw, n=n, seed=seed)
+    if params_fn is None:
+        return sub
+    return _apply_params_fn(sub, params_fn)
+
+
+def _apply_params_fn(
+    sub: Mapping[str, np.ndarray],
+    params_fn: Callable[[Mapping[str, np.ndarray]], Mapping[str, Any]],
+) -> dict[str, np.ndarray]:
+    """Map subsampled site arrays to local parameters: one scalar per draw each."""
+    n_draws = next(iter(sub.values())).shape[0]
+    local = dict(params_fn(sub))
+    if not local:
+        raise ValueError("params_fn returned no parameters.")
+    out: dict[str, np.ndarray] = {}
+    for name, value in local.items():
+        arr = np.asarray(value, dtype=float)
+        if arr.shape != (n_draws,):
+            raise ValueError(
+                f"params_fn must return one scalar per draw; {name!r} has shape {arr.shape}."
+            )
+        out[name] = arr
+    return out
+
+
+def _flatten_idata(posterior: Any, *, burn_in: int) -> dict[str, np.ndarray]:
+    """Flatten every site to a leading draw axis: ``(chain, draw, ...)`` → ``(n_all, ...)``."""
     sites = list(posterior.data_vars)
     if not sites:
         raise ValueError("InferenceData.posterior has no data variables.")
     out: dict[str, np.ndarray] = {}
-    length: int | None = None
     for name in sites:
         arr = np.asarray(posterior[name].values)
-        # (chain, draw, ...) → drop burn_in along draw, then flatten leading two.
         if arr.ndim < 2:
             raise ValueError(f"Posterior site {name!r} must have chain and draw axes.")
         if burn_in < 0:
@@ -214,13 +263,28 @@ def _draws_from_idata(
                 f"(draw axis length {arr.shape[1]})."
             )
         trimmed = arr[:, burn_in:, ...]
-        flat = trimmed.reshape(-1, *trimmed.shape[2:])
+        out[name] = trimmed.reshape(-1, *trimmed.shape[2:])
+    return out
+
+
+def _draws_from_idata(
+    posterior: Any,
+    *,
+    n: int | None,
+    burn_in: int,
+    seed: int,
+) -> dict[str, np.ndarray]:
+    flat_sites = _flatten_idata(posterior, burn_in=burn_in)
+    out: dict[str, np.ndarray] = {}
+    length: int | None = None
+    for name, flat in flat_sites.items():
         if flat.ndim > 1 and flat.shape[1:] != ():
             # Scalar sites only for merge_params today.
+            shape = np.asarray(posterior[name].values).shape
             flat = flat.reshape(flat.shape[0], -1)
             if flat.shape[1] != 1:
                 raise ValueError(
-                    f"Posterior site {name!r} is not scalar (shape {arr.shape}); "
+                    f"Posterior site {name!r} is not scalar (shape {shape}); "
                     "posterior_runs expects scalar parameter sites."
                 )
             flat = flat[:, 0]
@@ -279,9 +343,10 @@ def _output_names_for(
     probe_result: Any,
 ) -> tuple[str, ...]:
     if outputs is not None:
-        return tuple(outputs.keys())
+        return outputs.kept()
     if bm.outputs is not None:
-        return tuple(bm.outputs.keys())
+        kept: tuple[str, ...] = bm.outputs.kept()
+        return kept
     # Fall back to every key on the probe result (targets + leaves).
     return tuple(str(k) for k in probe_result)
 
@@ -339,9 +404,25 @@ def run_posterior(
     seed: int = 0,
     scenarios: Mapping[str, Scenario | None] | None = None,
     batch_size: int = 64,
+    params_fn: Callable[[Mapping[str, np.ndarray]], Mapping[str, Any]] | None = None,
 ) -> PosteriorRuns:
-    """Evaluate constrained draws under named scenarios; return :class:`PosteriorRuns`."""
-    draw_dict = _as_draw_dict(draws, n=n, burn_in=int(burn_in), seed=int(seed))
+    """Evaluate constrained draws under named scenarios; return :class:`PosteriorRuns`.
+
+    ``params_fn`` maps flattened joint-posterior sites to this model's local
+    scalar parameters; see :meth:`BayesianModel.posterior_runs`.
+    """
+    checked_fn: Callable[[Mapping[str, np.ndarray]], Mapping[str, Any]] | None = None
+    if params_fn is not None:
+        user_fn = params_fn
+
+        def checked_fn(flat: Mapping[str, np.ndarray]) -> Mapping[str, Any]:
+            local = dict(user_fn(flat))
+            bm.check_params(local)  # strict: a mis-mapped replay fails
+            return local
+
+    draw_dict = _as_draw_dict(
+        draws, n=n, burn_in=int(burn_in), seed=int(seed), params_fn=checked_fn
+    )
     scen_map: dict[str, Scenario | None]
     if scenarios is None:
         scen_map = {"baseline": None}

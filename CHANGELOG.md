@@ -11,6 +11,204 @@ Narrative release notes for the documentation site live in
 
 ## [Unreleased]
 
+## [0.3.0a6] — 2026-11-27
+
+Tag: [`v0.3.0a6`](https://github.com/monash-emu/summer4/releases/tag/v0.3.0a6)
+
+Save any expression, `field_refs` and summer2-style output requests (PR #83, roadmap steps 40,
+41 and 51), Kiribati port gaps (PR #84, step 52), numpyro 0.18, and faster solves and calibration
+with fixes (PRs #85-#88, merged in PR #89), and a finite-difference Hessian fallback for
+`laplace_metric` (PR #90), a steadier NUTS tuning gate (PR #93), and notebooks moved from
+per-PR CI to the nightly run (PR #92). Removes `derived_fn`, `SaveFn` and `ComputedValue`;
+see *Removed*.
+
+### Added
+
+- **Finite-difference Hessian for `wf.laplace_metric`** (`feat/laplace-fd-hessian`).
+  `laplace_metric(..., hessian="auto")` now works on posteriors solved with summer4's
+  `default_solver()`, whose diffrax adjoint does not support the forward mode `jax.hessian`
+  needs. `"auto"` (the default) tries the exact Hessian and falls back to central differences of
+  the reverse-mode gradient (`"fd"`, 2n gradients in one `vmap`, step
+  `fd_step * max(1, |x_i|)`, `fd_step=1e-4`); on an SIR posterior its covariance agrees with
+  the `DirectAdjoint` exact one to about 2e-7 relative. `hessian="exact"` raises a `ValueError`
+  that names both fixes (`"fd"`, or `adjoint=diffrax.DirectAdjoint()`) instead of JAX's
+  `TypeError`. `LaplaceMetric.hessian` records the method used. `NutsTuning` and `tune_nuts`
+  use `"auto"`; pass `metric=wf.laplace_metric(post, init, hessian=...)` to choose. Notebook 43.
+- **Fused weighted reductions** (`perf/fuse-weighted-reduce`). `FlowModel.compile` rewrites a
+  rate (or `Multiply`/`Overwrite` value) that is a weighted sum of two or more scalar `Reduce`
+  terms, `sum_k c_k * Reduce(where=sel_k)` with constant or parameter-only `c_k`, into one
+  gather and dot product with a per-compartment weight vector built once per run
+  (`summer4.flows.fuse_reduce`). Nested sums, subtraction, `c * Reduce`, `Reduce * c` and
+  `/ c` are covered; grouped `Reduce(group_by=...)` and state-dependent factors are left as
+  written. On a 36-cell grid the vector field drops from 407 to 84 jaxpr equations and the
+  reverse-mode gradient through 2000 Euler steps is 2.3x faster on the thunk runtime. Results
+  agree to rounding (vector field 3e-16, gradients 1e-14 relative). `compile(fuse_reductions=False)`
+  keeps the term-by-term form.
+- **XLA's older CPU runtime on jaxlib 0.4.32-0.6.x.** On import summer4 sets
+  `--xla_cpu_use_thunk_runtime=false` where that runtime exists, unless `XLA_FLAGS` already names
+  the flag or `SUMMER4_CPU_RUNTIME=thunk`. On the weighted-`Reduce` benchmark, solves and gradients on the CPU are 2-6x faster.
+  `runtime_info()` reports `cpu_runtime` and `cpu_runtime_source`; guide page *What summer4 sets
+  up for you*, section 5.
+- **XLA:CPU's concurrency-optimised scheduler off on jaxlib 0.7.0-0.12.x.** Where only the thunk
+  runtime exists, summer4 sets `--xla_cpu_enable_concurrency_optimized_scheduler=false` on
+  import (same opt-outs). On the weighted-`Reduce` benchmark (jaxlib 0.11.1) solves are 1.8x
+  and Euler gradients 2x faster. The flag is set only on versions checked to accept it, since
+  XLA aborts on unknown flags. `runtime_info().cpu_concurrency_scheduler` reports it.
+
+- **Kiribati port gaps** (`feat/kiribati-gaps`, roadmap step 52, `CX51`-`CX56`, `CX58`).
+  - `Lookup(table, index)` takes any array-valued rate expression as its table, such as a stack
+    computed from the parameters: `Lookup(field_refs(defer(f)(Params()), S).stack, floor(Time() -
+    1850))`. A parameter-only table is built once per run (hoisted), so a yearly mixing stack needs
+    neither a second `defer` nor `prepare_fn`.
+  - `TraitChain` rates may be rate expressions (`rates=(1 - p, p)` for a split), and its docstring
+    covers any explicit list of pairs within one property, such as paired state moves.
+  - `naming=` on `OutputSet.compartments`, `flow` and `fan_out`, and a whole-name template form:
+    `naming="{name}_from_{state}_age_{age}"`.
+  - `PosteriorRuns.differences(..., sign=-1)` gives averted burden (`ref - scenario`), quantiled
+    per draw.
+  - `wf.Optax` passes `value=`, `grad=` and `value_fn=` to the optax transform, so
+    `wf.Optax(optax.lbfgs())` runs.
+
+- **summer2-style output requests on `OutputSet`** (`feat/output-requests`, roadmap step 51,
+  `CX49`, `CX50`). `compartments(name, where)`, `flow(name, flow, source=, dest=, values=)`,
+  `aggregate(name, sources)`, `cumulative_integral(name, source, start=)`, `cumsum(...)` and
+  `function(name, fn, *args)` are each one assignment; the docstring gives the expression, and
+  each returns it so it chains like any other. `by=[age, reach, (age, reach)]` adds one output per
+  stratum (`prevXage_15Xreach_far`; `naming=` changes the names), and `fan_out` does the same for
+  any expression. `OutputSet(flow_values="midpoint")` gives summer2's flow-output convention.
+  Raw assignments, `ref`, ufuncs and `defer` mix freely with requests.
+- **Intermediates:** `OutputSet.set(name, expr, keep=False)` and `keep=` on every request
+  (summer2's `save_results=False`). `kept()` lists the rest, `subset(names)` keeps only `names`,
+  and `evaluate(result, params, names=)` returns `names` (default `kept()`), computing only what
+  they read. `posterior_runs` records `kept()`; `BayesianModel` evaluates every name, so a target
+  may score an intermediate.
+- **`CompiledModel.run(..., outputs=out)`** solves for what `out` needs and returns its evaluated
+  outputs: `out.evaluate(model.run(..., save=out.plan(save)), params)`.
+
+- **Save any expression** (`feat/save-expressions`, roadmap step 40, `CX32`).
+  `outputs[name] = expr` saves the value of any rate expression that reads time, state or flows,
+  during the solve: a seasonal contact rate, `ForceOfInfection(...)` by age (one series per trait;
+  `over` is read from the expression), `Reduce(...)`, `FlowRef(...).sum_by()`. In a mixed
+  expression such as `Param("k") * Time() * outputs.ref("inc")`, the step-stage part is saved and
+  the rest is applied afterwards. The quantity is `SavedExpr(expr, over=None)`; it shares the
+  vector field's per-call values, so an expression a flow also uses is not recomputed.
+- **`field_refs(expr, Schema)`, `Params()`, `StateArray()` and `Item`** (step 41, with the part of
+  step 39 it needs, `CX31`). `field_refs(defer(f)(Params(), y=StateArray(), t=Time()), Schema)`
+  computes several values from parameters, time and state in one function; `f` runs once per
+  step however many rates read it (a per-call memo of shared nodes), and parameter-only parts of
+  the model still hoist to run start. `field_refs(Params(), Schema)` is typed parameter access.
+- A test that parallel MCMC chains work with gradients through the default Tsit5 solve on the
+  pinned JAX (`CX45`; an expected failure on JAX >= 0.7).
+
+### Removed
+
+- **`FlowModel.compile(derived_fn=)`, `derived_refs`, `DerivedFn`, `CompiledModel.derived_fn`,
+  `computed_paths`, rule R3 and the `params_are_static` keyword** of `rate_stage` and
+  `build_hoist_table` (step 41). Use `field_refs(defer(f)(Params(), y=StateArray(), t=Time()),
+  Schema)`, and `field_refs(Params(), Schema)` in place of `derived_refs(Schema)`. A custom
+  node's `__rate_stage__` takes no arguments.
+- **`SaveFn` and `ComputedValue`** (step 40). Assign the expression (`outputs[name] = expr`) or
+  save `SavedExpr(expr)`. The `EVERYTHING` save plan no longer saves every parameter path.
+- Downstream code using any of these (for example the Kiribati port's `SaveFn` outputs) must move
+  to the replacements when it upgrades.
+
+### Changed
+
+- `defer(f)(outputs.ref(...), Time())` no longer raises: the `Time()` argument is saved and
+  reaches `f` as an `Output`.
+- `OutputSet.evaluate` no longer returns names assigned with `keep=False`; pass
+  `names=outputs.keys()` for every name. Sets without `keep=False` are unaffected.
+- The `default`, `nb` and `docs` environments use numpyro 0.18 (was 0.16.1). numpyro 0.18
+  no longer imports the deprecated `jax.core.call_p` / `closed_call_p`, so the two JAX
+  deprecation warnings on import are gone. JAX stays on 0.6.
+- Notebooks 17 and 22 mute only the warning each one triggers on purpose (an out-of-support
+  `log_prob` grid; an MCMC run stopped at its budget), with a comment saying why.
+
+- The example notebooks no longer run on every pull request. `pixi run test` skips them
+  (marker `notebook`), the new `pixi run test-notebooks` task runs them nightly with a time
+  budget per notebook, and `tests/test_notebook_gaps.py` covers the code that only notebooks
+  reached (PR #92).
+
+### Fixed
+
+- `Candidates.save` and `Candidates.load` agree on file names for any path. A path without
+  `.npz` (`save("cands")`) wrote `cands.npz` and `cands.json`, which `load` could not find under
+  either name. `save` now writes `cands.npz` plus `cands.npz.json`, `load` takes the name given
+  to `save` or the `.npz` name, and batches saved the old way still load.
+- **`sample_until` no longer recompiles on every chunk.** numpyro's `MCMC.run` recompiled its
+  sampling loop on each call, for `chain_method="parallel"` (a fresh `jax.pmap` per call) and
+  `"vectorized"` alike, so every chunk paid a full XLA compile. `MCMCRun` now maps the chains
+  through a cached `jax.pmap` / `jax.jit(jax.vmap(...))`: only the first two chunks compile (the
+  first only, after `warmup_until`), and draws are identical. On the SIR test posterior later
+  chunks went from 0.50 s to 0.003 s (vectorized) and 0.38 s to 0.002 s (parallel); NUTS tuning
+  pilots now time a chunk without a compile in it. `mcmc.chain_method` is restored after each
+  chunk. Single-chain, `"sequential"`, ensemble-kernel and `progress_bar=True` runs are
+  unchanged (`futureplans/mcmc-chunk-recompile.md`, now resolved).
+- **`warmup_until` no longer fails short warmups on numpyro's step-size restarts.** At the end
+  of each adaptation window numpyro installs the new mass matrix and restarts its step-size search
+  from ten times a fresh guess, so the next draw diverges in every chain, even on a standard
+  normal. The window boundaries always put at least one such draw in the half of the round that
+  `WarmupRule` checks: on its own one in 75 draws for `num_warmup=150`, over the 1% divergence
+  limit, so warmups of 300 or less failed whatever the posterior. The draw after each restart is
+  now left out of the round's acceptance, divergence and tree-depth statistics
+  (`warmup_until(skip_after_reset=1)`; `0` checks every draw), and the new progress column
+  `reset_divergences` counts what was left out.
+- A `GroupedOutput` of an explicit `Capture(name, inner)` keeps the inner expression's property
+  map, so `.select()` works on it (it returned a raw array; `CX55`).
+- A `jax.numpy` function called on a grouped (`GroupedRate`) argument inside `defer` raises a
+  `TypeError` naming the argument and the fix, instead of JAX's "not a valid JAX type"; `defer`
+  documents that NumPy functions keep the grouping (`CX52`).
+- Notebook 29's final run, and the gate test behind it, raise `target_accept_prob` to 0.9 and
+  allow 2% divergent draws (`fix/nuts-gate-divergences`). The recommended setting diverges on
+  about 0.5-0.9% of draws, so against a 1% limit the seeded gate failed on some CI runners and
+  not others; across 10 seeded runs on Intel and AMD runners it now converges every time.
+
+## [0.3.0a5] — 2026-11-17
+
+Tag: [`v0.3.0a5`](https://github.com/monash-emu/summer4/releases/tag/v0.3.0a5)
+
+Native Windows support (`fix/windows-support`, PR #81).
+
+### Added
+
+- **Windows (x86_64, CPU) is a supported pixi platform.** `pixi.toml` lists `win-64`, and every
+  environment in `pixi.lock` solves for it (jaxlib publishes a `cp313` `win_amd64` wheel). Before,
+  `pixi install` refused to run on Windows. JAX labels its Windows wheels experimental, and native
+  Windows GPU is unsupported (WSL2 is the route).
+- **CI:** a `Test (Windows)` job runs the quick suite on `windows-latest` on every push.
+
+### Fixed
+
+- Tests read docs and notebooks as UTF-8 rather than the locale default (cp1252 on Windows, which
+  fails on non-ASCII text). Ruff now requires an explicit encoding on text IO (`PLW1514`).
+- `.gitattributes` keeps LF line endings on git hooks and shell scripts, which `sh` cannot run
+  with CRLF from a Windows checkout.
+
+## [0.3.0a4] — 2026-11-17
+
+Tag: [`v0.3.0a4`](https://github.com/monash-emu/summer4/releases/tag/v0.3.0a4)
+
+Multi-model calibration helpers (`feat/multi-model`, PR #79, roadmap step 50) and a `Property`
+fix (PR #78).
+
+### Added
+
+- **Multi-model calibration helpers** on `BayesianModel` (`feat/multi-model`, plan
+  `plans/multi-model-helpers.plan.md`, package `CP9`, closes `CX46`, `CX47`, `CX48`):
+  `check_params` and `log_likelihood(strict=True)` (no silent fallback to `fixed_params`),
+  `sample_params(prefix, given=, record=)` and `factor(name, params)` (prefixed sites, given
+  hierarchical or shared values), and `local_params(draws, prefix)` with
+  `posterior_runs(params_fn=)` to replay any member model from a joint posterior. Acceptance
+  notebook `examples/notebooks/38-calibration-multi-model.ipynb`.
+- **Guide page `docs/guide/11-several-models.ipynb`**, "Calibrating several models together":
+  shared parameter names, strict name checks, a joint model with `sample_params` / `given=` /
+  `factor`, choosing centred or non-centred per member, and replaying each model.
+
+### Changed
+
+- **CI:** the `latest` (current JAX) test environment no longer runs on pull requests. It runs
+  nightly on `main` (`.github/workflows/nightly.yml`) and on demand.
+
 ### Fixed
 
 - **`Property` is hashable when built from a list** (`fix/property-hashable`, plan

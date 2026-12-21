@@ -234,7 +234,7 @@ orchestrates and checks.
 The order is fixed as:
 
 ```text
-14 → 15 → 24 → 25 → 26 → 27 → 29 → 30 → 46 → 47 → 31 → 32 → 33 → 34 → 35 → 48 → 49 → 28 → 36 → 37 → 38 → 39 → 40 → 41 → 42 → 43 → 44 → 16 → 17 → 18 → 19
+14 → 15 → 24 → 25 → 26 → 27 → 29 → 30 → 46 → 47 → 31 → 32 → 33 → 34 → 35 → 48 → 49 → 50 → 28 → 36 → 37 → 38 → 39 → 40 → 41 → 42 → 43 → 44 → 16 → 17 → 18 → 19
 ```
 
 Phase J comes **directly after step 15** and before Track G resumes at step 16.
@@ -246,6 +246,16 @@ the line places it where it was cut. If Phase L steps merge first, whoever
 merges step 46 moves it in this line to where it actually landed and fixes the
 two handoffs either side.
 Step 47 is placed the same way, after step 46.
+Step 50 (`feat/multi-model`, multi-model calibration helpers) was cut from `main` on
+2026-11-17 while step 28 was current. Like step 46 it does not move *Current position*; the
+line places it where it was cut.
+Step 51 (`feat/output-requests`, summer2-style output requests) was cut from `main` on
+2026-11-19 while step 28 was current, the same way: it does not move *Current position*. It
+uses only `OutputSet`'s public surface, so it lands before `CP6` (steps 36-44); step 38 must keep
+`tests/test_output_requests.py` green unchanged.
+Step 52 (`feat/kiribati-gaps`) was cut from `main` on 2026-11-19, after PR #83, while step 28 was
+current, the same way: it does not move *Current position*. It fixes or records the summer4 gaps
+found porting the Kiribati TB model (`plans/kiribati-gaps.plan.md`).
 **Phase N** (step 48, `feat/clean-surface`, `plans/clean-surface.plan.md`) was inserted on
 2026-10-30, after PRs #69–#71 merged and before step 28. It removes the spellings that already
 have working replacements, rebuilds the published documentation in the unified idiom only, and
@@ -298,8 +308,8 @@ core on import, and parallel MCMC chains when the devices allow.
 | 37 | M | CP6 | `feat/post-stage-nodes` | `plans/unified-lazy-idiom.plan.md` | Step 37 | planned | — |
 | 38 | M | CP6 | `feat/outputset-on-rate-nodes` | `plans/unified-lazy-idiom.plan.md` | Step 38 | planned | CX30 |
 | 39 | M | CP6 | `feat/shared-nodes-and-fields` | `plans/unified-lazy-idiom.plan.md` | Step 39 | planned | — |
-| 40 | M | CP6 | `feat/save-expressions` | `plans/unified-lazy-idiom.plan.md` | Step 40 | planned | CX32 |
-| 41 | M | CP6 | `feat/derived-fn-deprecation` | `plans/unified-lazy-idiom.plan.md` | Step 41 | planned | CX31 |
+| 40 | M | CP6 | `feat/save-expressions` | `plans/save-expressions.plan.md` | Part C | done | CX32 |
+| 41 | M | CP6 | `feat/save-expressions` | `plans/save-expressions.plan.md` | Parts A, B | done | CX31 |
 | 42 | M | CP6 | `feat/callable-doors` | `plans/unified-lazy-idiom.plan.md` | Step 42 | planned | CX33 CX11 |
 | 43 | M | CP6 | `feat/typed-stages` | `plans/unified-lazy-idiom.plan.md` | Step 43 | planned | CX34 |
 | 44 | M | CP6 | `docs/unified-lazy-idiom` | `plans/unified-lazy-idiom.plan.md` | Step 44 | planned | — |
@@ -308,6 +318,9 @@ core on import, and parallel MCMC chains when the devices allow.
 | 47 | K | CP7 | `feat/nuts-tuning` | `plans/nuts-tuning.plan.md` | all | done | CX36 CX37 CX38 |
 | 48 | N | — | `feat/clean-surface` | `plans/clean-surface.plan.md` | Steps C0–C9 | done | — |
 | 49 | N | — | `feat/runtime-defaults` | `plans/runtime-defaults.plan.md` | Steps R0–R5 | done | — |
+| 50 | K | CP9 | `feat/multi-model` | `plans/multi-model-helpers.plan.md` | all | done | CX46 CX47 CX48 |
+| 51 | K | CP10 | `feat/output-requests` | `plans/output-requests.plan.md` | all | done | CX49 CX50 |
+| 52 | K | CP11 | `feat/kiribati-gaps` | `plans/kiribati-gaps.plan.md` | all | done | CX51 CX52 CX53 CX54 CX55 CX56 CX58 |
 <!-- /roadmap:steps -->
 
 `Closes` lists row IDs of {doc}`../evaluation/tb-ports` (and, where a step moves
@@ -338,6 +351,7 @@ changed about them is recorded here instead, and overrides them.
 | `unified-lazy-idiom` | Steps 40, 41, 42, 45 | **Delete outright, no deprecation cycle** (user, 2026-10-30). Step 40 deletes `SaveFn` and `ComputedValue`; step 41 deletes `compile(derived_fn=...)`, `derived_refs`, rule R3 and the `params_are_static` keyword with its test call sites (the "hoist table unchanged for `derived_fn` models" test goes); step 42 deletes the bare-callable FOI `kind`. Each step migrates every caller and keeps equivalence tests only as replacement-only tests with hand values. Step 45 is absorbed and marked `done`. Notebook 27's "before" sections become text-only; its comparison plots use values saved from the old idiom before removal, or hand-computed references |
 | `unified-lazy-idiom` | Steps 36–44 | Step 48 rebuilt the published docs (`docs/guide/`, `docs/textbook/`, `docs/roadmap.md`). Each Phase M step that lands a replacement adds the new idiom to the matching guide page and deletes that door's row from `docs/roadmap.md` § *Still here, on the way out*. Step 44 only converts what Phase M added; `tests/test_docs_idiom.py` must keep passing |
 | `unified-lazy-idiom` | Step 42 | If step 48 (C2) removed the InitialPopulation callables, step 42's initial-population half is already done; see step 48's handoff |
+| `unified-lazy-idiom` | Steps 36–41 | **Steps 40 and 41 landed first, standalone** (user, 2026-11-19), on `feat/save-expressions` with `plans/save-expressions.plan.md`, on today's `OutputExpr`. They also landed the part of step 39 that step 41 needs: the per-call memo, `Item`, `field_refs`, `Params()` and `StateArray()` (step 39's sin-count and equivalence tests are in `tests/test_shared_nodes.py`; notebook 27 does not exist, the user gate is `40-save-expressions.ipynb`). Step 36 drops `params_are_static` from its scope (already gone). Step 38 must port `SavedExpr` lifting (`_coerce` of a step-stage rate expression) onto `Saved(SavedExpr(...))` and keep `tests/test_save_expressions.py` and `tests/test_output_requests.py` green unchanged. Step 39 is left with only what 41 did not need |
 | `wp9-contact-surveys`, `wp17-foi-susceptibility` | Steps 16–19 | Step 48 replaced the docs tree. Open PRs #46, #47, #50 and #52 must rebase onto it: textbook pages go under `docs/textbook/`, user-guide material under `docs/guide/`, and nothing may use an idiom `tests/test_docs_idiom.py` forbids |
 
 ---
@@ -2974,6 +2988,8 @@ Set step 39 `done`, step 40 `next`.
 
 ## Step 40 — `feat/save-expressions`
 
+**Landed:** feat/save-expressions, 2026-11-19 (PR pending); standalone, see the corrections table (*Steps 36–41*).
+
 ### Summary
 
 `outputs["foi"] = <step-stage expression>` is saved during the solve, through a
@@ -3038,9 +3054,17 @@ The [standard checks](#exit-checks-every-step), plus `pixi run composability`.
 
 Set step 40 `done`, step 41 `next`.
 
+**Done (2026-11-19), standalone with step 41 on `feat/save-expressions`.** See the corrections
+table (*Steps 36–41*) and `plans/save-expressions.plan.md` Part C: `SavedExpr(expr, over=)`,
+`SaveContext.evaluate` sharing the vector field's memo, `over` inferred in `expand`, lifting in
+`OutputSet._coerce` and `outputs[name] = expr`. `SaveFn` and `ComputedValue` are deleted. User
+gate: `examples/notebooks/40-save-expressions.ipynb` sections A–C.
+
 ---
 
 ## Step 41 — `feat/derived-fn-deprecation`
+
+**Landed:** feat/save-expressions, 2026-11-19 (PR pending); standalone, see the corrections table (*Steps 36–41*).
 
 ### Summary
 
@@ -3106,6 +3130,14 @@ The [standard checks](#exit-checks-every-step), plus `pixi run composability`.
 ### Handoff
 
 Set step 41 `done`, step 42 `next`.
+
+**Done (2026-11-19), standalone with step 40 on `feat/save-expressions`.** Plan Parts A and B:
+the per-call memo, `Params()`, `StateArray()`, `Item`, `field_refs`; `compile(derived_fn=)`,
+`derived_refs`, `computed_paths`, rule R3 and `params_are_static` are deleted and every caller
+migrated (`derived_refs(S)` for typed parameters is `field_refs(Params(), S)`, the same
+`FieldRef`s). The `EVERYTHING` plan no longer saves parameter paths. User gate:
+`examples/notebooks/40-save-expressions.ipynb` sections D–E. `futureplans/derived-fn-blocks-hoisting.md`
+is marked done.
 
 ---
 
@@ -3723,6 +3755,9 @@ The [standard checks](#exit-checks-every-step), plus `pixi run composability`. *
 
 ### Handoff
 
+(Re-sequenced 2026-11-17: step 50 `next` beside step 28. Step 50 was cut from `main` while
+step 28 was current and does not move *Current position*.)
+
 Set step 49 `done`, step 28 `next`. Record the R0 numbers, which tests were pinned to Euler, and
 the worker-tier tally. Then tag `v0.3.0a2`.
 
@@ -3744,6 +3779,216 @@ the worker-tier tally. Then tag `v0.3.0a2`.
   its pilots compare per-gradient cost. See `futureplans/euler-backend-slow.md`.
 - **For step 28.** Calibration runs now use Tsit5 and parallel chains by default. Its notebook
   should not pin `solver="euler"` unless it needs fixed-step numbers.
+
+---
+
+## Step 50 — `feat/multi-model`
+
+**Landed:** feat/multi-model, PR #79, 2026-11-17.
+
+**Worker:** Claude sonnet; checker opus; attempts 1 (sonnet). The orchestrator (opus) fixed the gate afterwards (solver, MCMC start, centring, convergence assertion; plan *Deviations*). Guide page 11 by a second sonnet worker.
+
+### Summary
+
+Helpers for calibrating several models jointly, where models share local parameter names
+(each has a `recovery`) but need different, hierarchically related values. `BayesianModel` gains
+`check_params` and `log_likelihood(strict=True)` (no silent fallback to `fixed_params`),
+`sample_params(prefix, given=)` and `factor` (prefixed sites, given hierarchical or shared
+values), and `local_params` plus `posterior_runs(params_fn=)` (replay any member model from a
+joint posterior). It lands on `feat/multi-model`, closes `CX46`, `CX47` and `CX48` (package
+`CP9`), and ships `38-calibration-multi-model.ipynb`.
+
+### What the previous worker left you
+
+- **Inserted on 2026-11-17** from a design discussion about multi-model and hierarchical
+  calibration. It runs beside step 28 and does not move *Current position*.
+- The same branch moved the `latest` (current JAX) test environment from pull-request CI to a
+  nightly workflow (`.github/workflows/nightly.yml`), and added
+  `futureplans/hierarchical-centring-diagnostics.md` (funnel diagnostics, out of scope here).
+- The plan is the full implementation spec, with exact signatures, messages and tests.
+
+### Worker
+
+Spec: **opus** (the orchestrator), committed as `plans/multi-model-helpers.plan.md`.
+Implementer: **sonnet**. Checker: **opus**. Escalate per
+[Running a step with tiered workers](#running-a-step-with-tiered-workers).
+
+### Files
+
+`src/summer4/epi/calibration/{model.py,posterior_runs.py}`, `tests/test_calib_multi_model.py`
+(new), `tests/gate_multi_model.py` (new),
+`examples/notebooks/38-calibration-multi-model.ipynb` (new),
+`docs/evaluation/composability.md`, `CHANGELOG.md`, `plans/multi-model-helpers.plan.md`.
+
+### Read first
+
+1. `AGENTS.md` (§ *Composability is a design goal*, § *Feature acceptance bar*)
+2. `plans/multi-model-helpers.plan.md`, all of it
+3. {doc}`../evaluation/composability`: rows `CX35`, `CX46`–`CX48`, package `CP9`
+4. `src/summer4/epi/calibration/model.py`, `posterior.py`, `posterior_runs.py`
+5. `examples/notebooks/28-calibration-custom-posterior.ipynb` and
+   `tests/gate_custom_posterior.py` (the pattern the gate notebook follows)
+
+### Do
+
+Follow the plan. Set `CX46`, `CX47` and `CX48` to `done` in the same commit as the code, then
+run `pixi run composability-write`.
+
+Cut from: `main`. Merges into: `main`.
+
+### Exit checks
+
+The [standard checks](#exit-checks-every-step), plus `pixi run composability`. **User gate:**
+`examples/notebooks/38-calibration-multi-model.ipynb`.
+
+### Handoff
+
+Set step 50 `done`; step 28 `next` stays current. Record deviations from the plan and any
+`futureplans/` notes written.
+
+**Done (2026-11-17).**
+
+- **Shipped** as planned: `check_params`, `log_likelihood(strict=)`, `sample_params`, `factor`,
+  `local_params`, `posterior_runs(params_fn=)`; `CX46`–`CX48` done. Beyond the plan: guide page
+  `docs/guide/11-several-models.ipynb` (linked from 08), and the `latest` test environment moved
+  to a nightly workflow.
+- **Gate lesson.** A value passed through `given=` bypasses the model's prior, support included.
+  The worker's Euler gate let chains reach a cliff at large recovery, and warmup failed while
+  the interval assertions passed. Gate tests that run NUTS should assert `warm.converged`.
+  Centring was chosen per member: the data-rich cohort is centred.
+- **futureplans notes:** `hierarchical-centring-diagnostics.md`,
+  `multi-model-stacked-and-declarative.md`.
+- **Separate branch:** `docs/api-calibration` adds `summer4.epi`, `summer4.epi.calibration` and
+  `summer4.epi.calibration.workflow` to the API reference.
+- **Release:** `0.3.0a4` (this step plus PR #78's `Property` fix) is cut after this PR merges.
+
+## Step 51 — `feat/output-requests`
+
+**Landed:** feat/output-requests, 2026-11-19 (PR pending).
+
+**Worker:** the orchestrating session (opus) wrote the plan and implemented it directly, at the
+user's request ("plan and implement straight away").
+
+### Summary
+
+summer2-style one-call derived outputs on `OutputSet`, with every existing door kept as an escape
+hatch. `compartments`, `flow`, `aggregate`, `cumulative` and `function` are each one `set` call
+whose docstring gives the expression; `by=` / `fan_out` add one output per stratum with
+summer2-port names; `keep=False`, `kept()`, `subset()` and `evaluate(names=)` replace
+`save_results=False` and the Kiribati port's `restrict_outputs`; `CompiledModel.run(outputs=)` is
+plan, run and evaluate. Closes `CX49` and `CX50` (package `CP10`) and ships
+`39-output-requests.ipynb`.
+
+### What the previous worker left you
+
+- **Inserted on 2026-11-19** from a design discussion comparing summer2's request API with
+  `OutputSet`, using `kiribati-tb-summer4/src/kiribati_tb/outputs.py` as the evidence. It runs
+  beside step 28 and does not move *Current position*.
+
+### Files
+
+`src/summer4/results/outputset.py`, `src/summer4/flows/compiled.py`,
+`src/summer4/epi/calibration/{model.py,posterior_runs.py}`, `tests/test_output_requests.py`
+(new), `examples/notebooks/39-output-requests.ipynb` (new), `docs/guide/04-derived-outputs.ipynb`,
+`docs/evaluation/{composability.md,coverage-ledger.md}`, `CHANGELOG.md`,
+`plans/output-requests.plan.md`.
+
+### Read first
+
+1. `plans/output-requests.plan.md`, all of it
+2. {doc}`../evaluation/composability`: rows `CX49`, `CX50`, package `CP10`
+3. `src/summer4/results/outputset.py`
+
+### Do
+
+Follow the plan. Cut from: `main`. Merges into: `main`.
+
+### Exit checks
+
+The [standard checks](#exit-checks-every-step), plus `pixi run composability`. **User gate:**
+`examples/notebooks/39-output-requests.ipynb`.
+
+### Handoff
+
+Set step 51 `done`; step 28 `next` stays current.
+
+**Done (2026-11-19).**
+
+- **Shipped** as planned, with one correction found by the gate notebook: fan-out does not make
+  the traced `evaluate` smaller. Every named output is its own step either way, so it traces the
+  same equations per stratum as a hand loop, plus one grouped sum per grouping; its gain is that
+  each stratum reads the small grouped array rather than the full save. The plan, test and
+  notebook (section E) say so.
+- **Corrected on `feat/save-expressions`:** the plan's `out.cumulative(..., method=)` request
+  shipped as two requests, `cumulative_integral(name, source, start=)` and `cumsum(...)`,
+  mirroring `Output`: the docs ban `.cumulative(` since the old `Output.cumulative()` split.
+- **Not done here:** saving a computed value waits for step 40 (`CX32`), after which
+  `out.set(name, expr)` does it with no new request;
+  porting the Kiribati model's `outputs.py` to requests is downstream work in that repository.
+
+---
+
+## Step 52 — `feat/kiribati-gaps`
+
+**Landed:** feat/kiribati-gaps, PR #84, 2026-11-19.
+
+**Worker:** a session started from the Kiribati port's orchestrating session (opus) wrote the plan
+and implemented it directly.
+
+### Summary
+
+Fixes the small summer4 gaps the two Kiribati TB ports found and records the large ones. `Lookup`
+indexes a table computed from the parameters; `TraitChain` takes rate-expression rates and is
+documented for paired state moves; requests take their own `naming=`; a plain `Capture` keeps its
+property map; `defer` explains `jnp` on grouped arguments; `differences(sign=-1)` gives averted
+burden; `Optax` passes `value_fn`. Closes `CX51`-`CX56` and `CX58` (package `CP11`), records
+`CX57` and `CX59`-`CX62` as deferred, and ships `41-kiribati-gaps.ipynb`.
+
+### What the previous worker left you
+
+- **Inserted on 2026-11-19** from the Kiribati ports' reports (gaps 1-6), gate notebook 40 (gap
+  7) and the first port's remaining workarounds (W4, W6-W9, W11). It runs beside step 28 and does
+  not move *Current position*.
+
+### Files
+
+`src/summer4/flows/{rates.py,stages.py,compiled.py,join.py,actualize.py}`,
+`src/summer4/results/outputset.py`, `src/summer4/epi/calibration/{model.py,posterior_runs.py}`,
+`src/summer4/epi/calibration/workflow/optimize.py`, `tests/test_kiribati_gaps.py` (new),
+`tests/test_rate_children.py`, `examples/notebooks/41-kiribati-gaps.ipynb` (new),
+`docs/evaluation/{composability.md,tb-ports.md}`, `docs/dev/run-stages.md`, `futureplans/`,
+`CHANGELOG.md`, `plans/kiribati-gaps.plan.md`.
+
+### Read first
+
+1. `plans/kiribati-gaps.plan.md`, all of it
+2. {doc}`../evaluation/composability`: rows `CX51`-`CX62`, package `CP11`
+
+### Do
+
+Follow the plan. Cut from: `main`. Merges into: `main`.
+
+### Exit checks
+
+The [standard checks](#exit-checks-every-step), plus `pixi run composability`. **User gate:**
+`examples/notebooks/41-kiribati-gaps.ipynb`.
+
+### Handoff
+
+Set step 52 `done`; step 28 `next` stays current.
+
+**Done (2026-11-19).**
+
+- **Shipped** as planned, with one change of approach: for gap 2, summer4 does not teach JAX to
+  unwrap a `GroupedRate` (`__jax_array__`), because JAX's binary operators call that hook too, so
+  `p * g` with `p` a traced parameter would drop the grouping silently and break the NumPy
+  spelling the Kiribati port uses. A `jnp` call on a grouped argument raises a clear `TypeError`
+  instead, and `defer` documents the contract.
+- **Recorded, not fixed:** an exact running total of a flow (`CX57`,
+  `futureplans/state-ledgers-flow-integral.md`, now with the Kiribati evidence), a forward-mode
+  `BayesianModel` (`CX59`), mapping optimise starts other than by `vmap` (`CX60`), `MCMCRun`
+  save/load and tail ESS (`CX61`), and a joint coordinate map (`CX62`). W8's `extra_fields` and
+  deadline were already on `main` (steps 47 and earlier).
 
 ---
 

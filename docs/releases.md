@@ -1,5 +1,77 @@
 # Release notes
 
+## 0.3.0a6: output requests, saved expressions and faster calibration
+
+`OutputSet` takes summer2-style requests: `compartments`, `flow`, `aggregate`,
+`cumulative_integral`, `cumsum` and `function` are each one assignment, and `by=` adds one output
+per stratum. Intermediates can be marked `keep=False`, and `CompiledModel.run(..., outputs=out)`
+solves for what the outputs need and returns them evaluated. Any rate expression that reads time,
+state or flows can now be saved during the solve (`outputs[name] = expr`), and
+`field_refs(defer(f)(Params(), y=StateArray(), t=Time()), Schema)` computes several values in one
+function that runs once per step.
+
+This release also closes the remaining Kiribati port gaps: array-valued `Lookup` tables built from
+parameters, rate expressions in `TraitChain`, `naming=` templates, averted burden with
+`differences(..., sign=-1)`, and `wf.Optax(optax.lbfgs())`.
+
+It is faster. Weighted sums of `Reduce` terms compile to one dot product, and summer4 picks
+faster XLA:CPU settings on import (2-6x on the CPU benchmark; `runtime_info()` reports them).
+`sample_until` no longer recompiles every chunk, and `warmup_until` no longer fails short warmups
+on numpyro's step-size restarts. `wf.laplace_metric`, which NUTS tuning uses, now works with the
+default solver: it falls back to a finite-difference Hessian when the exact one is unavailable.
+The NUTS tuning notebook's final run now uses `target_accept_prob=0.9`, so it converges on every
+CI machine. numpyro is now 0.18.
+
+**Upgrading:** `derived_fn`, `derived_refs`, `SaveFn` and `ComputedValue` are gone. Use
+`field_refs(...)` and assign expressions to the `OutputSet` instead; the changelog lists each
+replacement.
+
+## 0.3.0a5: Windows support
+
+summer4 now installs and runs on Windows (x86_64, CPU). Until now `pixi install` stopped at once
+on Windows, because the project only listed macOS and Linux as platforms. JAX publishes Windows
+wheels, so nothing else was missing. CI now runs the test suite on Windows on every change.
+
+JAX labels its Windows support experimental, and it has no native Windows GPU support; use WSL2
+if you need a GPU. Nothing changes on macOS or Linux.
+
+## 0.3.0a4: calibrating several models together
+
+A joint calibration of several models, whether several cities with the same structure or a
+transmission model alongside natural-history cohorts, is a numpyro function that scores each
+`BayesianModel`. The models often use the same local name for parameters whose values must differ,
+such as a `recovery` in each, tied together by a hierarchy. New `BayesianModel` methods handle the
+naming:
+
+```python
+def joint():
+    mu = numpyro.sample("mu", dist.Normal(np.log(0.25), 1.0))
+    tau = numpyro.sample("tau", dist.HalfNormal(0.3))
+    log_r_city = mu + tau * numpyro.sample("z_city", dist.Normal(0.0, 1.0))
+    log_r_cohort = numpyro.sample("log_r_cohort", dist.Normal(mu, tau))
+    city.factor("city", city.sample_params("city.", given={"recovery": jnp.exp(log_r_city)}))
+    cohort.factor("cohort", cohort.sample_params("cohort.", given={"recovery": jnp.exp(log_r_cohort)}))
+```
+
+- `sample_params(prefix, given=...)` samples a model's priors under a prefix, takes the given
+  values instead of sampling them, records those values in the posterior, and returns a dict in
+  the model's own names. `factor(name, params)` adds the model's log-likelihood.
+- `check_params` and `log_likelihood(..., strict=True)` raise on a missing or misspelled name.
+  Before, the value silently came from `fixed_params`. `factor` always checks.
+- `local_params(draws, prefix)` and `posterior_runs(..., params_fn=...)` replay any one model from
+  the joint posterior.
+
+The new guide page {doc}`Calibrating several models together <guide/11-several-models>` walks
+through a two-model example, including when to write a hierarchy centred or non-centred. A value
+passed through `given=` replaces the model's prior, support included, so the model must run
+sensibly anywhere the hierarchy can reach.
+
+Also in this release:
+
+- `Property` accepts a list of traits and is then hashable, so it can be a `split=` key. A bare
+  string for traits now raises.
+- The tests against the newest JAX run nightly instead of on every pull request.
+
 ## 0.3.0a3: parameterised split proportions
 
 A flow's `split=` proportions can now be parameters. A flow that sends people into strata

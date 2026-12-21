@@ -77,6 +77,39 @@ def test_laplace_metric_clips_a_flat_direction() -> None:
     assert np.max(np.linalg.eigvalsh(metric.covariance)) == pytest.approx(25.0)
 
 
+def test_laplace_metric_auto_uses_the_exact_hessian_where_it_can() -> None:
+    post, init = _gaussian()
+    assert wf.laplace_metric(post, init).hessian == "exact"
+    assert wf.laplace_metric(post, init, hessian="exact").hessian == "exact"
+
+
+@pytest.mark.parametrize("vmap_fails", [False, True])
+def test_laplace_metric_fd_recovers_the_gaussian(
+    vmap_fails: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    post, init = _gaussian()
+    post.prior_names()  # initialise outside the patch
+    if vmap_fails:
+
+        def no_vmap(*args: Any, **kwargs: Any) -> Any:
+            raise NotImplementedError("no batching rule")
+
+        monkeypatch.setattr(jax, "vmap", no_vmap)
+    point = {"a": np.array([0.3, -1.5]), "b": np.array(2.0)}  # steps scale with |x_i| > 1
+    metric = wf.laplace_metric(post, point, hessian="fd")
+    assert metric.hessian == "fd"
+    assert metric.element_names == ("a[0]", "a[1]", "b")
+    np.testing.assert_allclose(metric.covariance, _exact_covariance(), rtol=1e-6, atol=1e-9)
+
+
+def test_laplace_metric_rejects_an_unknown_method_or_step() -> None:
+    post, init = _gaussian()
+    with pytest.raises(ValueError, match="hessian must be one of"):
+        wf.laplace_metric(post, init, hessian="forward")
+    with pytest.raises(ValueError, match="fd_step must be positive"):
+        wf.laplace_metric(post, init, hessian="fd", fd_step=0.0)
+
+
 @pytest.mark.parametrize("dense", [True, False])
 def test_numpyro_uses_the_laplace_metric(dense: bool) -> None:
     from numpyro.infer import MCMC
@@ -182,7 +215,10 @@ def test_pilot_row_is_consistent_and_the_run_resumes() -> None:
 
 def test_a_pilot_stuck_at_max_tree_depth_is_aborted_before_sampling() -> None:
     post, init = _gaussian()
-    tuning = wf.NutsTuning(post, init, num_chains=2, pilot_samples=20, time_repeats=1)
+    seen: list[dict[str, Any]] = []
+    tuning = wf.NutsTuning(
+        post, init, num_chains=2, pilot_samples=20, time_repeats=1, on_pilot=seen.append
+    )
     tuning.run(
         [
             wf.NutsSetting("stuck", {"max_tree_depth": 1}, num_warmup=40),
@@ -196,6 +232,8 @@ def test_a_pilot_stuck_at_max_tree_depth_is_aborted_before_sampling() -> None:
     assert table.loc["stuck", "why"] == "warm-up aborted: 100% at max tree depth"
     assert np.isnan(table.loc["stuck", "cost_grads"])
     assert tuning.best(100).setting.label == "fine"
+    # on_pilot sees each pilot's row as it finishes, the aborted one included.
+    assert [row["label"] for row in seen] == ["stuck", "fine"]
 
 
 def _fake_row(label: str, warm_s: float, ess_s: float, **overrides: Any) -> dict[str, Any]:
@@ -362,9 +400,15 @@ def test_gate_tuning_runs_two_stages_and_recommends_a_usable_setting(
 
 @pytest.mark.slow
 def test_gate_recommended_run_converges_on_every_element(gate: gate_settings.GateRun) -> None:
-    assert gate.warm.converged
-    assert gate.run.converged and gate.run.reason == "diagnostics"
+    assert gate.warm.converged, gate.warm.reason
+    progress = gate.run.progress[
+        ["samples", "divergence_frac", "rhat_element_max", "ess_bulk_element_min"]
+    ]
+    assert (
+        gate.run.converged and gate.run.reason == "diagnostics"
+    ), f"stopped on {gate.run.reason!r}:\n{progress.to_string()}"
     last = gate.run.progress.iloc[-1]
+    assert last["divergence_frac"] <= gate_settings.RUN_MAX_DIVERGENCE
     assert last["rhat_element_max"] <= 1.01
     assert last["ess_bulk_element_min"] >= gate_settings.TARGET_ESS
     assert gate.run.extra["num_steps"].shape == gate.run.diverging.shape
