@@ -22,15 +22,7 @@ The textbook chapters show the same ideas applied to fuller models.
 
 ## Still here, on the way out
 
-These older ways of writing a model still work, and nothing in the guide uses them. Each one
-has a newer replacement, which is being built in the steps shown.
-
-| Older way | What it is for | Replaced in | Newer way (will be) |
-| --- | --- | --- | --- |
-| `ForceOfInfection(kind=...)` with a plain Python function | A custom force of infection | Step 42 | `custom_kind(fn, Param(...))`, which will pass your parameters to the function |
-
-When a step replaces one of these, it removes the old way at the same time, and this table
-loses that row.
+Nothing is on the way out: every older way of writing a model has been removed or replaced.
 
 ## Coming next
 

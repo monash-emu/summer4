@@ -526,8 +526,9 @@ class Named:
     Every hook that takes a callable accepts a ``Named``: :class:`Transform`,
     :func:`defer`, ``prepare_fn`` on
     :meth:`~summer4.flows.compiled.FlowModel.compile`, the callable base value
-    of an :class:`~summer4.flows.initial.InitialPopulation`, and the ``kind``
-    of a :class:`~summer4.epi.infection.ForceOfInfection`.
+    of an :class:`~summer4.flows.initial.InitialPopulation`, and the function
+    inside a :func:`~summer4.epi.infection.custom_kind`
+    (``kind=custom_kind(named(fn, "k"), ...)``).
 
     ``Named`` forwards every call, with its arguments unchanged, to ``fn``.
     The only difference from the bare function is the jit-cache digest: it

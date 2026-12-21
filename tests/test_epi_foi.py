@@ -24,7 +24,7 @@ from summer4 import (
     defer,
     field_refs,
 )
-from summer4.epi import FOIKind, ForceOfInfection, MixingMatrix
+from summer4.epi import FOIKind, ForceOfInfection, MixingMatrix, custom_kind
 from summer4.results.plan import GroupedOutput
 
 
@@ -96,7 +96,7 @@ def test_custom_kind_reimplements_frequency() -> None:
     y = np.array([100.0, 200.0, 10.0, 20.0, 0.0, 0.0])
     params = {"contact_rate": 1.0}
     a = np.asarray(build(FOIKind.FREQUENCY).observe(0.0, y, params).captures["infection"].data)
-    b = np.asarray(build(as_freq).observe(0.0, y, params).captures["infection"].data)
+    b = np.asarray(build(custom_kind(as_freq)).observe(0.0, y, params).captures["infection"].data)
     np.testing.assert_array_equal(a, b)
 
 

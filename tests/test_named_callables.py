@@ -42,7 +42,7 @@ from summer4 import (  # noqa: E402
     field_refs,
     named,
 )
-from summer4.epi import ForceOfInfection, MixingMatrix  # noqa: E402
+from summer4.epi import ForceOfInfection, MixingMatrix, custom_kind  # noqa: E402
 from summer4.flows.rates import _callable_key, _rate_bytes  # noqa: E402
 
 type Builder = Callable[[str | None], object]
@@ -140,7 +140,7 @@ def _build_foi(name: str | None) -> object:
         "infection",
         infectious=state["I"],
         group_by=age,
-        kind=_maybe_named(as_freq, name),
+        kind=custom_kind(_maybe_named(as_freq, name)),
         contact_rate=refs.contact_rate,
         mixing=MixingMatrix(age, np.eye(2), check_reciprocal=False),
     )
