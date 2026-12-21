@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from summer4.flows._stage_markers import Step
 from summer4.flows.join import (
     NormalizedSplit,
     SplitSpec,
@@ -11,7 +12,7 @@ from summer4.flows.join import (
     TraitMatrix,
     _normalize_split,
 )
-from summer4.flows.rates import Adjustment, AdjustSpec, RateOps, _normalize_adjust, as_rate
+from summer4.flows.rates import Adjustment, AdjustSpec, Number, RateOps, _normalize_adjust, as_rate
 from summer4.selectors import Selector, SelectorOps
 
 
@@ -36,7 +37,7 @@ class TransitionFlow:
     name: str
     source: Selector
     dest: Selector
-    rate: RateOps
+    rate: RateOps[Step]
     pairing: TraitChain | TraitMatrix | None = None
     split: NormalizedSplit | None = None
     absolute: bool = False
@@ -47,7 +48,7 @@ class TransitionFlow:
         name: str,
         source: Selector,
         dest: Selector,
-        rate: object,
+        rate: RateOps[Step] | Number,
         *,
         pairing: TraitChain | TraitMatrix | None = None,
         split: SplitSpec | None = None,
@@ -70,7 +71,7 @@ class ExitFlow:
 
     name: str
     source: Selector
-    rate: RateOps
+    rate: RateOps[Step]
     absolute: bool = False
     adjust: tuple[Adjustment, ...] = ()
 
@@ -78,7 +79,7 @@ class ExitFlow:
         self,
         name: str,
         source: Selector,
-        rate: object,
+        rate: RateOps[Step] | Number,
         *,
         absolute: bool = False,
         adjust: AdjustSpec = None,
@@ -104,7 +105,7 @@ class EntryFlow:
 
     name: str
     dest: Selector
-    rate: RateOps
+    rate: RateOps[Step]
     split: NormalizedSplit | None = None
     adjust: tuple[Adjustment, ...] = ()
 
@@ -112,7 +113,7 @@ class EntryFlow:
         self,
         name: str,
         dest: Selector,
-        rate: object,
+        rate: RateOps[Step] | Number,
         *,
         split: SplitSpec | None = None,
         adjust: AdjustSpec = None,

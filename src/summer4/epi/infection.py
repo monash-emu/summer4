@@ -9,8 +9,10 @@ from typing import Any
 
 from summer4.enums import coerce_strenum
 from summer4.epi.mixing import MixingMatrix
+from summer4.flows._stage_markers import Step
 from summer4.flows.rates import (
     Capture,
+    Number,
     RateOps,
     as_rate,
     register_rate_eval,
@@ -52,9 +54,9 @@ class custom_kind:
     """
 
     fn: Callable[..., Any]
-    args: tuple[RateOps, ...]
+    args: tuple[RateOps[Step], ...]
 
-    def __init__(self, fn: Callable[..., Any], *args: object) -> None:
+    def __init__(self, fn: Callable[..., Any], *args: RateOps[Step] | Number) -> None:
         if not callable(fn):
             raise TypeError(
                 f"custom_kind needs a function as its first argument, got {type(fn).__name__}."
@@ -67,7 +69,7 @@ type FOIKindArg = FOIKind | str | custom_kind
 type InfectiousnessMap = Mapping[Trait | str, object]
 type InfectiousnessArg = InfectiousnessMap | Sequence[tuple[Selector, object]] | None
 type InfectiousnessNormalizeArg = InfectiousnessNormalize | str | None
-type CompartmentWeights = tuple[tuple[Selector, RateOps], ...]
+type CompartmentWeights = tuple[tuple[Selector, RateOps[Any]], ...]
 
 
 def coerce_compartment_weights(
@@ -126,8 +128,8 @@ def _pairs_from_trait_map(
     *,
     group_by: Property,
     what: str,
-) -> list[tuple[Selector, RateOps]]:
-    pairs: list[tuple[Selector, RateOps]] = []
+) -> list[tuple[Selector, RateOps[Any]]]:
+    pairs: list[tuple[Selector, RateOps[Any]]] = []
     for key, value in weights.items():
         if isinstance(key, str):
             selector: Selector = group_by[key]
@@ -152,7 +154,7 @@ def _pairs_from_sequence(
     weights: Sequence[tuple[Selector, object]],
     *,
     what: str,
-) -> list[tuple[Selector, RateOps]]:
+) -> list[tuple[Selector, RateOps[Any]]]:
     if (
         isinstance(weights, tuple)
         and len(weights) == 2
@@ -163,7 +165,7 @@ def _pairs_from_sequence(
             f"{what} sequence must be (selector, weight) pairs; "
             "wrap a single pair in a list or a one-element tuple."
         )
-    pairs: list[tuple[Selector, RateOps]] = []
+    pairs: list[tuple[Selector, RateOps[Any]]] = []
     for item in weights:
         if not isinstance(item, tuple) or len(item) != 2:
             raise TypeError(
@@ -183,7 +185,7 @@ def apply_compartment_weights(
     data: Any,
     pmap: PropertyMap,
     pairs: CompartmentWeights | None,
-    eval_child: Callable[[RateOps], Any],
+    eval_child: Callable[[RateOps[Any]], Any],
     *,
     what: str,
 ) -> Any:
@@ -255,7 +257,7 @@ def scale_infectious_pool(
 
 
 @dataclass(frozen=True, slots=True)
-class ForceOfInfection(RateOps):
+class ForceOfInfection(RateOps[Step]):
     """Force of infection, usable directly as a flow rate.
 
     With ``group_by=None`` (the default) the whole population is one group:
@@ -297,11 +299,11 @@ class ForceOfInfection(RateOps):
     group_by: Property | None = None
     mixing: MixingMatrix | None = None
     kind: FOIKind | custom_kind = FOIKind.FREQUENCY
-    contact_rate: RateOps = None  # type: ignore[assignment]
+    contact_rate: RateOps[Step] = None  # type: ignore[assignment]
     denominator: Selector | None = None
     infectiousness: CompartmentWeights | None = None
     normalize_infectiousness: InfectiousnessNormalize | None = None
-    exponent: RateOps | None = None
+    exponent: RateOps[Step] | None = None
 
     def __init__(
         self,
@@ -311,11 +313,11 @@ class ForceOfInfection(RateOps):
         group_by: Property | None = None,
         mixing: MixingMatrix | None = None,
         kind: FOIKindArg = FOIKind.FREQUENCY,
-        contact_rate: object = 1.0,
+        contact_rate: RateOps[Step] | Number = 1.0,
         denominator: Selector | None = None,
         infectiousness: InfectiousnessArg = None,
         normalize_infectiousness: InfectiousnessNormalizeArg = None,
-        exponent: object | None = None,
+        exponent: RateOps[Step] | Number | None = None,
     ) -> None:
         resolved_kind: FOIKind | custom_kind
         if isinstance(kind, custom_kind):
@@ -376,9 +378,9 @@ class ForceOfInfection(RateOps):
         """Always ``step``: the value reads ``y``, so the FOI itself is never hoisted whole."""
         return "step"
 
-    def __rate_children__(self) -> tuple[RateOps, ...]:
+    def __rate_children__(self) -> tuple[RateOps[Any], ...]:
         """Contact rate, exponent, infectiousness weights and mixing matrix, as rate expressions."""
-        children: list[RateOps] = [self.contact_rate]
+        children: list[RateOps[Any]] = [self.contact_rate]
         if self.exponent is not None:
             children.append(self.exponent)
         if isinstance(self.kind, custom_kind):
@@ -453,7 +455,7 @@ class ForceOfInfection(RateOps):
 def _eval_force_of_infection(
     expr: ForceOfInfection,
     *,
-    eval_child: Callable[[RateOps], Any],
+    eval_child: Callable[[RateOps[Any]], Any],
     derived: Any,
     pmap: Any,
     t: Any,

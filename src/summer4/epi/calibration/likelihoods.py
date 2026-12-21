@@ -14,14 +14,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 from numpy.typing import NDArray
 
 from summer4.enums import coerce_strenum
 from summer4.epi.calibration.priors import Prior
-from summer4.flows.rates import RateOps, _lookup_path
+from summer4.flows._stage_markers import Run
+from summer4.flows.rates import Number, RateOps, _lookup_path
+
+if TYPE_CHECKING:
+    import jax
 
 
 class AggregateHow(StrEnum):
@@ -94,7 +98,7 @@ class Normal:
     estival) or ``"sum"``.
     """
 
-    sd: Any
+    sd: Number | jax.Array | Prior | RateOps[Run]
     aggregate: AggregateHowArg = AggregateHow.MEAN
 
     def __post_init__(self) -> None:
@@ -165,7 +169,7 @@ class NegativeBinomial:
     Matches estival's ``NegativeBinomialTarget`` mean/variance shape.
     """
 
-    dispersion: Any
+    dispersion: Number | jax.Array | Prior | RateOps[Run]
     aggregate: AggregateHowArg = AggregateHow.MEAN
 
     def __post_init__(self) -> None:

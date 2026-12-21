@@ -53,6 +53,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 from numpy.typing import NDArray
 
+from summer4.flows._stage_markers import Run, Step
 from summer4.flows.rates import (
     ArrayConst,
     BinOp,
@@ -85,7 +86,7 @@ MIN_TERMS = 2
 
 
 @dataclass(frozen=True, slots=True, eq=False)
-class ReduceWeights(RateOps):
+class ReduceWeights(RateOps[Run]):
     """Per-compartment weights over a fused ``Reduce`` union (run stage).
 
     The value is ``sum_g factors[g] * numbers[g]``: each group ``g`` is one
@@ -94,13 +95,13 @@ class ReduceWeights(RateOps):
     Groups are summed in order.
     """
 
-    factors: tuple[RateOps | None, ...]
+    factors: tuple[RateOps[Any] | None, ...]
     numbers: tuple[NDArray[np.float64], ...]
 
     def __rate_stage__(self) -> str:
         return "run"
 
-    def __rate_children__(self) -> tuple[RateOps, ...]:
+    def __rate_children__(self) -> tuple[RateOps[Any], ...]:
         return tuple(f for f in self.factors if f is not None)
 
     def __rate_bytes__(self) -> bytes:
@@ -112,7 +113,7 @@ class ReduceWeights(RateOps):
 
 
 @dataclass(frozen=True, slots=True, eq=False)
-class WeightedReduce(RateOps):
+class WeightedReduce(RateOps[Step]):
     """``y[index] @ weights``: a weighted scalar sum over a fixed set of compartments.
 
     ``index`` is ``None`` for every compartment (no gather), a ``slice`` for a
@@ -120,13 +121,13 @@ class WeightedReduce(RateOps):
     the selected compartments (or an array whose last axis is that vector).
     """
 
-    weights: RateOps
+    weights: RateOps[Any]
     index: slice | NDArray[np.int32] | None
 
     def __rate_stage__(self) -> str:
         return "step"
 
-    def __rate_children__(self) -> tuple[RateOps, ...]:
+    def __rate_children__(self) -> tuple[RateOps[Any], ...]:
         return (self.weights,)
 
     def __rate_bytes__(self) -> bytes:
@@ -142,7 +143,7 @@ class WeightedReduce(RateOps):
 
 @register_rate_eval(ReduceWeights)
 def _eval_reduce_weights(
-    expr: ReduceWeights, *, eval_child: Callable[[RateOps], Any], **_: Any
+    expr: ReduceWeights, *, eval_child: Callable[[RateOps[Any]], Any], **_: Any
 ) -> Any:
     import jax.numpy as jnp
 
@@ -157,7 +158,7 @@ def _eval_reduce_weights(
 
 @register_rate_eval(WeightedReduce)
 def _eval_weighted_reduce(
-    expr: WeightedReduce, *, eval_child: Callable[[RateOps], Any], y_arr: Any, **_: Any
+    expr: WeightedReduce, *, eval_child: Callable[[RateOps[Any]], Any], y_arr: Any, **_: Any
 ) -> Any:
     import jax.numpy as jnp
 
@@ -185,9 +186,11 @@ class _Coeff:
     """``number * factor`` (``factor`` ``None`` means 1)."""
 
     number: float
-    factor: RateOps | None = None
+    factor: RateOps[Any] | None = None
 
-    def scaled(self, number: float, factor: RateOps | None = None, *, div: bool = False) -> _Coeff:
+    def scaled(
+        self, number: float, factor: RateOps[Any] | None = None, *, div: bool = False
+    ) -> _Coeff:
         new_number = self.number / number if div else self.number * number
         if factor is None:
             return _Coeff(new_number, self.factor)
@@ -204,11 +207,11 @@ class _Linear:
     """``sum(c * Reduce(where=sel)) + sum(rest)``."""
 
     terms: tuple[tuple[Selector | None, _Coeff], ...]
-    rest: tuple[RateOps, ...]
+    rest: tuple[RateOps[Any], ...]
 
-    def scaled(self, number: float, factor: RateOps | None, *, div: bool = False) -> _Linear:
+    def scaled(self, number: float, factor: RateOps[Any] | None, *, div: bool = False) -> _Linear:
         terms = tuple((sel, c.scaled(number, factor, div=div)) for sel, c in self.terms)
-        scale: RateOps = Const(number) if factor is None else factor
+        scale: RateOps[Any] = Const(number) if factor is None else factor
         if factor is not None and number != 1.0:
             scale = BinOp("mul", Const(number), factor)
         op = "div" if div else "mul"
@@ -224,7 +227,7 @@ class _Linear:
         return _Linear(self.terms + other.terms, self.rest + other.rest)
 
 
-def _as_coeff(node: RateOps) -> tuple[float, RateOps | None] | None:
+def _as_coeff(node: RateOps[Any]) -> tuple[float, RateOps[Any] | None] | None:
     """``node`` as ``(number, factor)`` if it is a parameter-only scalar coefficient."""
     if isinstance(node, Const):
         return float(node.value), None
@@ -233,7 +236,7 @@ def _as_coeff(node: RateOps) -> tuple[float, RateOps | None] | None:
     return None
 
 
-def _is_coeff_expr(node: RateOps) -> bool:
+def _is_coeff_expr(node: RateOps[Any]) -> bool:
     if isinstance(node, (Const, FieldRef)):
         return True
     if isinstance(node, BinOp):
@@ -243,14 +246,14 @@ def _is_coeff_expr(node: RateOps) -> bool:
     return False
 
 
-def _addend(node: RateOps) -> _Linear:
+def _addend(node: RateOps[Any]) -> _Linear:
     """A non-``Reduce`` addend; a literal 0 (as ``sum()`` starts from) is dropped."""
     if isinstance(node, Const) and node.value == 0.0:
         return _Linear((), ())
     return _Linear((), (node,))
 
 
-def _linear(node: RateOps) -> _Linear | None:
+def _linear(node: RateOps[Any]) -> _Linear | None:
     """Decompose ``node`` as linear in scalar ``Reduce`` terms, or ``None``."""
     if isinstance(node, Reduce):
         if node.group_by is not None:
@@ -309,7 +312,7 @@ def _union_index(
     return union, union
 
 
-def _build(lin: _Linear, pmap: PropertyMap) -> RateOps | None:
+def _build(lin: _Linear, pmap: PropertyMap) -> RateOps[Any] | None:
     """The fused node for ``lin``, or ``None`` when a selector cannot be resolved."""
     selected: list[NDArray[np.int32]] = []
     for sel, _coeff in lin.terms:
@@ -322,7 +325,7 @@ def _build(lin: _Linear, pmap: PropertyMap) -> RateOps | None:
     position = {int(c): i for i, c in enumerate(union)}
 
     # Group terms by their symbolic factor (by node identity, then digest).
-    groups: dict[bytes, tuple[RateOps | None, NDArray[np.float64]]] = {}
+    groups: dict[bytes, tuple[RateOps[Any] | None, NDArray[np.float64]]] = {}
     for (_sel, coeff), idx in zip(lin.terms, selected, strict=True):
         key = b"one" if coeff.factor is None else _rate_bytes(coeff.factor)
         if key not in groups:
@@ -332,7 +335,7 @@ def _build(lin: _Linear, pmap: PropertyMap) -> RateOps | None:
             nums[position[int(c)]] += coeff.number
     factors = tuple(f for f, _ in groups.values())
     numbers = tuple(n for _, n in groups.values())
-    weights: RateOps
+    weights: RateOps[Any]
     if len(factors) == 1 and factors[0] is None:
         weights = ArrayConst(numbers[0])
     else:
@@ -350,9 +353,9 @@ class _Rewriter:
 
     def __init__(self, pmap: PropertyMap) -> None:
         self.pmap = pmap
-        self.cache: dict[int, tuple[RateOps, RateOps]] = {}
+        self.cache: dict[int, tuple[RateOps[Any], RateOps[Any]]] = {}
 
-    def __call__(self, node: RateOps) -> RateOps:
+    def __call__(self, node: RateOps[Any]) -> RateOps[Any]:
         hit = self.cache.get(id(node))
         if hit is not None and hit[0] is node:
             return hit[1]
@@ -360,7 +363,7 @@ class _Rewriter:
         self.cache[id(node)] = (node, out)
         return out
 
-    def _rewrite(self, node: RateOps) -> RateOps:
+    def _rewrite(self, node: RateOps[Any]) -> RateOps[Any]:
         lin = _linear(node)
         if lin is not None and len(lin.terms) >= MIN_TERMS:
             fused = _build(lin, self.pmap)
@@ -371,7 +374,7 @@ class _Rewriter:
                 return out
         return self._rewrite_children(node)
 
-    def _rewrite_children(self, node: RateOps) -> RateOps:
+    def _rewrite_children(self, node: RateOps[Any]) -> RateOps[Any]:
         if isinstance(node, BinOp):
             left, right = self(node.left), self(node.right)
             if left is node.left and right is node.right:
@@ -389,7 +392,7 @@ class _Rewriter:
         return node
 
 
-def fuse_reductions(expr: RateOps, pmap: PropertyMap) -> RateOps:
+def fuse_reductions(expr: RateOps[Any], pmap: PropertyMap) -> RateOps[Any]:
     """Rewrite one rate tree; see the module docstring. Returns ``expr`` when nothing fuses."""
     return _Rewriter(pmap)(expr)
 

@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 
+from summer4.flows._stage_markers import Post
 from summer4.flows.rates import (
     BinOp,
     Defer,
@@ -192,7 +193,7 @@ def _array_bytes(value: Any) -> bytes:
 
 
 @dataclass(frozen=True, slots=True)
-class Saved(RateOps):
+class Saved(RateOps[Post]):
     """A save spec as a leaf: the quantity the solve saves under its plan key."""
 
     quantity: Quantity
@@ -200,7 +201,7 @@ class Saved(RateOps):
     def __rate_stage__(self) -> str:
         return "post"
 
-    def __rate_children__(self) -> tuple[RateOps, ...]:
+    def __rate_children__(self) -> tuple[RateOps[Any], ...]:
         return ()
 
     def __rate_bytes__(self) -> bytes:
@@ -208,7 +209,7 @@ class Saved(RateOps):
 
 
 @dataclass(frozen=True, slots=True)
-class OutputRef(RateOps):
+class OutputRef(RateOps[Post]):
     """Another named output of the same set."""
 
     name: str
@@ -216,7 +217,7 @@ class OutputRef(RateOps):
     def __rate_stage__(self) -> str:
         return "post"
 
-    def __rate_children__(self) -> tuple[RateOps, ...]:
+    def __rate_children__(self) -> tuple[RateOps[Any], ...]:
         return ()
 
     def __rate_bytes__(self) -> bytes:
@@ -224,7 +225,7 @@ class OutputRef(RateOps):
 
 
 @dataclass(frozen=True, slots=True, eq=False)
-class PostOp(RateOps):
+class PostOp(RateOps[Post]):
     """An :class:`~summer4.results.output.Output` method applied to ``arg``.
 
     ``method`` is one of :data:`POST_METHODS`. ``args`` and ``kwargs`` are the
@@ -233,7 +234,7 @@ class PostOp(RateOps):
     """
 
     method: str
-    arg: RateOps
+    arg: RateOps[Post]
     args: tuple[Any, ...] = ()
     kwargs: tuple[tuple[str, Any], ...] = ()
 
@@ -246,7 +247,7 @@ class PostOp(RateOps):
     def __rate_stage__(self) -> str:
         return "post"
 
-    def __rate_children__(self) -> tuple[RateOps, ...]:
+    def __rate_children__(self) -> tuple[RateOps[Any], ...]:
         found = [self.arg]
         found.extend(value for value in self.args if isinstance(value, RateOps))
         found.extend(value for _, value in self.kwargs if isinstance(value, RateOps))
@@ -262,7 +263,7 @@ class PostOp(RateOps):
 
 
 @dataclass(frozen=True, slots=True, eq=False)
-class PostValue(RateOps):
+class PostValue(RateOps[Post]):
     """A value passed through verbatim: a JAX array (or tracer), an ``int`` or a ``bool``."""
 
     value: Any
@@ -270,7 +271,7 @@ class PostValue(RateOps):
     def __rate_stage__(self) -> str:
         return "post"
 
-    def __rate_children__(self) -> tuple[RateOps, ...]:
+    def __rate_children__(self) -> tuple[RateOps[Any], ...]:
         return ()
 
     def __rate_bytes__(self) -> bytes:
@@ -283,7 +284,7 @@ class PostValue(RateOps):
         return b"pvalue" + _array_bytes(np.asarray(value))
 
 
-def as_post(value: object) -> RateOps:
+def as_post(value: object) -> RateOps[Any]:
     """Coerce ``value`` into a post-stage-capable :class:`RateOps` expression.
 
     A :class:`RateOps` is returned as is and a save spec becomes :class:`Saved`.
@@ -303,13 +304,13 @@ def as_post(value: object) -> RateOps:
     )
 
 
-def _reads_params(expr: RateOps) -> bool:
+def _reads_params(expr: RateOps[Any]) -> bool:
     if isinstance(expr, Params) or _field_paths(expr):
         return True
     return any(_reads_params(child) for child in rate_children(expr))
 
 
-def node_stage(node: RateOps, cache: dict[int, Stage]) -> Stage:
+def node_stage(node: RateOps[Any], cache: dict[int, Stage]) -> Stage:
     """The stage of ``node``, with ``cache`` (by identity) so each node is classified once.
 
     Same answer as :func:`~summer4.flows.stages.rate_stage`, which re-walks the
@@ -333,13 +334,13 @@ def node_stage(node: RateOps, cache: dict[int, Stage]) -> Stage:
 
 
 def eval_post(
-    expr: RateOps,
+    expr: RateOps[Any],
     *,
     result: Result,
     params: object | None,
     key_for: Callable[[Quantity], str],
     computed: Mapping[str, Any],
-    memo: dict[int, tuple[RateOps, Any]],
+    memo: dict[int, tuple[RateOps[Any], Any]],
     stages: dict[int, Stage] | None = None,
 ) -> Any:
     """Evaluate a post-stage expression against a solved ``result``.
@@ -356,7 +357,7 @@ def eval_post(
 
     stage_cache: dict[int, Stage] = {} if stages is None else stages
 
-    def walk(node: RateOps) -> Any:
+    def walk(node: RateOps[Any]) -> Any:
         if isinstance(node, Saved):
             key = key_for(node.quantity)
             if key not in result:
@@ -393,7 +394,7 @@ def eval_post(
         memo[id(node)] = (node, value)
         return value
 
-    def interior(node: RateOps) -> Any:
+    def interior(node: RateOps[Any]) -> Any:
         if isinstance(node, UnaryOp):
             child = walk(node.arg)
             if isinstance(child, Output):

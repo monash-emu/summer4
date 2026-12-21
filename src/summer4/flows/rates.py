@@ -6,11 +6,22 @@ import sys
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any, ClassVar, Literal, NamedTuple, cast, get_type_hints
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    ClassVar,
+    Literal,
+    NamedTuple,
+    Protocol,
+    cast,
+    get_type_hints,
+    overload,
+)
 
 import numpy as np
 
 from summer4.enums import coerce_strenum
+from summer4.flows._stage_markers import Post, Run, Step
 from summer4.properties import Property
 from summer4.selectors import (
     Absent,
@@ -27,9 +38,22 @@ from summer4.selectors import (
 )
 from summer4.time import CalendarRule, ReduceHow, ReduceHowArg, TimeGrouping, When
 
+if TYPE_CHECKING:
+    import jax
+
+    from summer4.flows.compiled import GroupedRate
+    from summer4.jax.propertydata import PropertyData
+    from summer4.results.output import Output
+    from summer4.results.plan import Quantity
+
+# What ``as_rate`` turns into a constant: Python and NumPy scalars and arrays (not a JAX array).
+type Number = float | np.generic | np.ndarray[Any, Any]
+type Operand = float | np.ndarray[Any, Any] | np.generic | jax.Array
+# A value already evaluated (not a rate node): the helpers apply the function to it at once.
+type EvaluatedValue = np.ndarray[Any, Any] | jax.Array | GroupedRate | PropertyData
 type FlowReduce = Literal["identity", "sum"] | tuple[Literal["sum_by"], str]
 type Adjustment = Multiply | Overwrite | Transform
-type AdjustSpec = Sequence[object] | None
+type AdjustSpec = Sequence[Adjustment | RateOps[Step] | Number] | None
 
 
 class InterpKind(StrEnum):
@@ -80,7 +104,7 @@ def register_rate_eval[T](cls: type[T]) -> Callable[[Callable[..., Any]], Callab
     return decorator
 
 
-class RateOps:
+class RateOps[S: Post]:
     """Arithmetic and post-op mixin for rate expression nodes.
 
     Every node has a stage (``run < step < post``). The sixteen post-op methods
@@ -99,43 +123,68 @@ class RateOps:
     # ``__array_ufunc__`` rather than an object-array loop.
     __array_priority__: ClassVar[int] = 1000
 
-    def __add__(self, other: object) -> BinOp:
+    # Operators. The stage of the result is the join of the operands' stages: a number or an
+    # array has no stage of its own, so it keeps the receiver's. A save spec on the other
+    # side reaches its own reflected operator (``plan.py``), which returns a post node.
+    @overload
+    def __add__[S1: Post](self: RateOps[S1], other: Operand) -> RateOps[S1]: ...
+    @overload
+    def __add__[S1: Post, S2: Post](self: RateOps[S1], other: RateOps[S2]) -> RateOps[S1 | S2]: ...
+    def __add__(self, other: object) -> RateOps[Any]:
         return _arith("add", self, other)
 
-    def __radd__(self, other: object) -> BinOp:
+    def __radd__[S1: Post](self: RateOps[S1], other: Operand) -> RateOps[S1]:
         return _arith("add", other, self)
 
-    def __sub__(self, other: object) -> BinOp:
+    @overload
+    def __sub__[S1: Post](self: RateOps[S1], other: Operand) -> RateOps[S1]: ...
+    @overload
+    def __sub__[S1: Post, S2: Post](self: RateOps[S1], other: RateOps[S2]) -> RateOps[S1 | S2]: ...
+    def __sub__(self, other: object) -> RateOps[Any]:
         return _arith("sub", self, other)
 
-    def __rsub__(self, other: object) -> BinOp:
+    def __rsub__[S1: Post](self: RateOps[S1], other: Operand) -> RateOps[S1]:
         return _arith("sub", other, self)
 
-    def __mul__(self, other: object) -> BinOp:
+    @overload
+    def __mul__[S1: Post](self: RateOps[S1], other: Operand) -> RateOps[S1]: ...
+    @overload
+    def __mul__[S1: Post, S2: Post](self: RateOps[S1], other: RateOps[S2]) -> RateOps[S1 | S2]: ...
+    def __mul__(self, other: object) -> RateOps[Any]:
         return _arith("mul", self, other)
 
-    def __rmul__(self, other: object) -> BinOp:
+    def __rmul__[S1: Post](self: RateOps[S1], other: Operand) -> RateOps[S1]:
         return _arith("mul", other, self)
 
-    def __truediv__(self, other: object) -> BinOp:
+    @overload
+    def __truediv__[S1: Post](self: RateOps[S1], other: Operand) -> RateOps[S1]: ...
+    @overload
+    def __truediv__[S1: Post, S2: Post](
+        self: RateOps[S1], other: RateOps[S2]
+    ) -> RateOps[S1 | S2]: ...
+    def __truediv__(self, other: object) -> RateOps[Any]:
         return _arith("div", self, other)
 
-    def __rtruediv__(self, other: object) -> BinOp:
+    def __rtruediv__[S1: Post](self: RateOps[S1], other: Operand) -> RateOps[S1]:
         return _arith("div", other, self)
 
-    def __pow__(self, other: object) -> BinOp:
+    @overload
+    def __pow__[S1: Post](self: RateOps[S1], other: Operand) -> RateOps[S1]: ...
+    @overload
+    def __pow__[S1: Post, S2: Post](self: RateOps[S1], other: RateOps[S2]) -> RateOps[S1 | S2]: ...
+    def __pow__(self, other: object) -> RateOps[Any]:
         return _arith("pow", self, other)
 
-    def __rpow__(self, other: object) -> BinOp:
+    def __rpow__[S1: Post](self: RateOps[S1], other: Operand) -> RateOps[S1]:
         return _arith("pow", other, self)
 
-    def __neg__(self) -> UnaryOp:
+    def __neg__[S1: Post](self: RateOps[S1]) -> RateOps[S1]:
         return UnaryOp("neg", as_rate(self))
 
-    def __abs__(self) -> UnaryOp:
+    def __abs__[S1: Post](self: RateOps[S1]) -> RateOps[S1]:
         return UnaryOp("abs", as_rate(self))
 
-    def __getitem__(self, key: str | int) -> RateOps:
+    def __getitem__(self, key: str | int) -> RateOps[S]:
         """One field or element of this expression's value, as an :class:`Item`.
 
         ``defer(f)(...)["x"]`` is the node :func:`field_refs` builds for ``x``.
@@ -167,7 +216,7 @@ class RateOps:
 
     # --- post-ops: the Output methods, applied after the solve -------------------------
 
-    def _post_call(self, method: str, /, *args: Any, **kwargs: Any) -> RateOps:
+    def _post_call(self, method: str, /, *args: Any, **kwargs: Any) -> RateOps[Post]:
         from summer4.flows.stages import rate_stage
         from summer4.results.expr import PostOp
 
@@ -180,70 +229,78 @@ class RateOps:
             )
         return PostOp(method, self, args=args, kwargs=tuple(kwargs.items()))
 
-    def select(self, sel: Any) -> RateOps:
+    def select(self: RateOps[Post], sel: Any) -> RateOps[Post]:
         """Rows matching ``sel``; see :meth:`~summer4.results.output.Output.select`."""
         return self._post_call("select", sel)
 
-    def sum_by(self, *props: Any, side: Any = None) -> RateOps:
+    def sum_by(self: RateOps[Post], *props: Any, side: Any = None) -> RateOps[Post]:
         """Sum across the strata, keeping time and ``props``; see :meth:`Output.sum_by`."""
         if side is None:
             return self._post_call("sum_by", *props)
         return self._post_call("sum_by", *props, side=side)
 
     def rolling(
-        self,
+        self: RateOps[Post],
         window: int,
         *,
         how: Any = "mean",
         center: bool = False,
         min_periods: int | None = None,
-    ) -> RateOps:
+    ) -> RateOps[Post]:
         """Rolling window over time; see :meth:`Output.rolling`."""
         return self._post_call("rolling", window, how=how, center=center, min_periods=min_periods)
 
-    def cumsum(self, *, start: Any = None, end: Any = None) -> RateOps:
+    def cumsum(self: RateOps[Post], *, start: Any = None, end: Any = None) -> RateOps[Post]:
         """Running sum of amounts per interval; see :meth:`Output.cumsum`."""
         return self._post_call("cumsum", start=start, end=end)
 
     def cumulative_integral(
         self, *, start: Any = None, end: Any = None, method: Literal["trapezoid"] = "trapezoid"
-    ) -> RateOps:
+    ) -> RateOps[Post]:
         """Running integral of a rate; see :meth:`Output.cumulative_integral`."""
         return self._post_call("cumulative_integral", start=start, end=end, method=method)
 
-    def midpoint(self) -> RateOps:
+    def midpoint(self: RateOps[Post]) -> RateOps[Post]:
         """Midpoint of each save interval; see :meth:`Output.midpoint`."""
         return self._post_call("midpoint")
 
-    def integrate_intervals(self, method: Literal["trapezoid", "simpson"] = "trapezoid") -> RateOps:
+    def integrate_intervals(
+        self: RateOps[Post], method: Literal["trapezoid", "simpson"] = "trapezoid"
+    ) -> RateOps[Post]:
         """Integral over each save interval; see :meth:`Output.integrate_intervals`."""
         return self._post_call("integrate_intervals", method)
 
-    def integrate(self, method: Literal["trapezoid", "simpson"] = "trapezoid") -> RateOps:
+    def integrate(
+        self: RateOps[Post], method: Literal["trapezoid", "simpson"] = "trapezoid"
+    ) -> RateOps[Post]:
         """Integral over the whole run; see :meth:`Output.integrate`."""
         return self._post_call("integrate", method)
 
-    def at(self, when: Any) -> RateOps:
+    def at(self: RateOps[Post], when: Any) -> RateOps[Post]:
         """Value at the save time nearest ``when``; drops ``time``. See :meth:`Output.at`."""
         return self._post_call("at", when)
 
-    def at_times(self, ts: Any) -> RateOps:
+    def at_times(self: RateOps[Post], ts: Any) -> RateOps[Post]:
         """Values at the save times nearest ``ts``; see :meth:`Output.at_times`."""
         return self._post_call("at_times", ts)
 
-    def between(self, t0: When, t1: When) -> RateOps:
+    def between(self: RateOps[Post], t0: When, t1: When) -> RateOps[Post]:
         """Slice the time axis to ``[t0, t1]``; see :meth:`Output.between`."""
         return self._post_call("between", t0, t1)
 
-    def reduce_by(self, grouping: TimeGrouping, how: ReduceHowArg = ReduceHow.SUM) -> RateOps:
+    def reduce_by(
+        self: RateOps[Post], grouping: TimeGrouping, how: ReduceHowArg = ReduceHow.SUM
+    ) -> RateOps[Post]:
         """Segment-reduce along time with a :class:`TimeGrouping`; see :meth:`Output.reduce_by`."""
         return self._post_call("reduce_by", grouping, how=how)
 
-    def resample(self, rule: CalendarRule, how: ReduceHowArg = ReduceHow.SUM) -> RateOps:
+    def resample(
+        self: RateOps[Post], rule: CalendarRule, how: ReduceHowArg = ReduceHow.SUM
+    ) -> RateOps[Post]:
         """Reduce along time by a calendar rule or factor; see :meth:`Output.resample`."""
         return self._post_call("resample", rule, how=how)
 
-    def array(self) -> RateOps:
+    def array(self: RateOps[Post]) -> RateOps[Post]:
         """The evaluated values as a plain array; see :meth:`Output.array`.
 
         The node evaluates to an array, not an ``Output``. It combines with
@@ -252,18 +309,18 @@ class RateOps:
         """
         return self._post_call("array")
 
-    def scalar(self) -> RateOps:
+    def scalar(self: RateOps[Post]) -> RateOps[Post]:
         """Like :meth:`array`, for a 0-d output; checks the shape is ``()``."""
         return self._post_call("scalar")
 
-    def with_values(self, values: object) -> RateOps:
+    def with_values(self: RateOps[Post], values: object) -> RateOps[Post]:
         """This output's times, dims and map with ``values``; see :meth:`Output.with_values`."""
         from summer4.results.expr import as_post
 
         return self._post_call("with_values", as_post(values))
 
 
-def _arith(op: str, left: object, right: object) -> BinOp:
+def _arith(op: str, left: object, right: object) -> BinOp[Any]:
     """The binary node for an operator: ``as_post`` on both sides when either is post-stage."""
     post = _post_operands(left, right)
     if post is not None:
@@ -271,7 +328,7 @@ def _arith(op: str, left: object, right: object) -> BinOp:
     return BinOp(op, as_rate(left), as_rate(right))
 
 
-def _post_operands(*operands: object) -> tuple[RateOps, ...] | None:
+def _post_operands(*operands: object) -> tuple[RateOps[Any], ...] | None:
     """Every operand as a post-capable expression, if any operand is post-stage.
 
     An operand is post-stage when it is a :class:`RateOps` of stage ``"post"`` or
@@ -293,14 +350,14 @@ def _post_operands(*operands: object) -> tuple[RateOps, ...] | None:
 
 
 @dataclass(frozen=True, slots=True)
-class Const(RateOps):
+class Const(RateOps[Run]):
     """Literal scalar rate."""
 
     value: float
 
 
 @dataclass(frozen=True, slots=True)
-class Time(RateOps):
+class Time(RateOps[Step]):
     """The current model time, usable anywhere a rate expression is.
 
     Field-less on purpose: every instance compares and hashes equal, so two
@@ -310,7 +367,7 @@ class Time(RateOps):
 
 
 @dataclass(frozen=True, slots=True)
-class Interp(RateOps):
+class Interp[S: Post](RateOps[S]):
     """Interpolation between knots, evaluated at a rate expression.
 
     ``breakpoints`` and ``values`` are rate expressions (length fixed at
@@ -322,9 +379,9 @@ class Interp(RateOps):
     """
 
     kind: InterpKindArg
-    breakpoints: tuple[RateOps, ...]
-    values: tuple[RateOps, ...]
-    arg: RateOps
+    breakpoints: tuple[RateOps[S], ...]
+    values: tuple[RateOps[S], ...]
+    arg: RateOps[S]
     sharpness: float = 1.0
 
     def __post_init__(self) -> None:
@@ -336,17 +393,17 @@ class Interp(RateOps):
 
 
 @dataclass(frozen=True, slots=True)
-class GaussianPulse(RateOps):
+class GaussianPulse[S: Post](RateOps[S]):
     """``height * exp(-0.5 * ((arg - centre) / width)**2)``."""
 
-    arg: RateOps
-    centre: RateOps
-    width: RateOps
-    height: RateOps
+    arg: RateOps[S]
+    centre: RateOps[S]
+    width: RateOps[S]
+    height: RateOps[S]
 
 
 @dataclass(frozen=True, slots=True)
-class FieldRef(RateOps):
+class FieldRef(RateOps[Run]):
     """Lazy path into the prepared parameters (``Param(name)`` is a one-step path)."""
 
     path: tuple[str, ...]
@@ -379,7 +436,7 @@ def Param(name: str) -> FieldRef:
 
 
 @dataclass(frozen=True, slots=True)
-class Params(RateOps):
+class Params(RateOps[Run]):
     """The whole prepared parameter object (run stage).
 
     Pass it to :func:`defer` to compute several values from the parameters at
@@ -389,7 +446,7 @@ class Params(RateOps):
 
 
 @dataclass(frozen=True, slots=True)
-class StateArray(RateOps):
+class StateArray(RateOps[Step]):
     """The raw compartment array at the current step (step stage).
 
     The array a vector-field call integrates, with compartments on the last
@@ -398,7 +455,7 @@ class StateArray(RateOps):
 
 
 @dataclass(frozen=True, slots=True)
-class Item(RateOps):
+class Item[S: Post](RateOps[S]):
     """One field or element of ``arg``'s value: ``getattr`` for a str key, else ``[key]``.
 
     A str key reads an attribute (a NamedTuple field) and falls back to
@@ -406,12 +463,12 @@ class Item(RateOps):
     :func:`field_refs`.
     """
 
-    arg: RateOps
+    arg: RateOps[S]
     key: str | int
 
 
 @dataclass(frozen=True, slots=True)
-class FlowRef(RateOps):
+class FlowRef(RateOps[Step]):
     """Reference to another flow's already-computed contribution."""
 
     name: str
@@ -439,11 +496,11 @@ class FlowRef(RateOps):
 
 
 @dataclass(frozen=True, slots=True)
-class UnaryOp(RateOps):
+class UnaryOp[S: Post](RateOps[S]):
     """Pointwise unary operation on one rate expression."""
 
     op: str
-    arg: RateOps
+    arg: RateOps[S]
 
     def __post_init__(self) -> None:
         from summer4.flows.algebra import canonical_op, resolve_op
@@ -455,12 +512,12 @@ class UnaryOp(RateOps):
 
 
 @dataclass(frozen=True, slots=True)
-class BinOp(RateOps):
+class BinOp[S: Post](RateOps[S]):
     """Binary arithmetic on two rate expressions."""
 
     op: str
-    left: RateOps
-    right: RateOps
+    left: RateOps[S]
+    right: RateOps[S]
 
     def __post_init__(self) -> None:
         from summer4.flows.algebra import canonical_op, resolve_op
@@ -472,7 +529,7 @@ class BinOp(RateOps):
 
 
 @dataclass(frozen=True, slots=True, init=False)
-class Reduce(RateOps):
+class Reduce(RateOps[Step]):
     """Number of individuals in the compartments matching ``where`` (a scalar), or per group.
 
     ``Reduce(where=sel)`` is the total of all compartments matching ``sel``: one
@@ -507,7 +564,7 @@ class Reduce(RateOps):
 
 
 @dataclass(frozen=True, slots=True)
-class Capture(RateOps):
+class Capture(RateOps[Step]):
     """Evaluate ``inner`` (typically a :class:`GroupedRate`) and stash it by name.
 
     Saved via :class:`~summer4.results.plan.GroupedOutput` so a grouped
@@ -516,7 +573,7 @@ class Capture(RateOps):
     """
 
     name: str
-    inner: RateOps
+    inner: RateOps[Step]
 
 
 @dataclass(frozen=True)
@@ -579,7 +636,7 @@ def _callable_key(fn: object) -> str:
 
 
 @dataclass(frozen=True, slots=True)
-class Defer(RateOps):
+class Defer[S: Post = Any](RateOps[S]):
     """Call ``fn`` on evaluated rate arguments. The general escape hatch.
 
     ``fn`` is called with **traced JAX values**: arrays, or a
@@ -612,8 +669,8 @@ class Defer(RateOps):
     """
 
     fn: Callable[..., Any]
-    args: tuple[RateOps, ...]
-    kwargs: tuple[tuple[str, RateOps], ...]
+    args: tuple[RateOps[S], ...]
+    kwargs: tuple[tuple[str, RateOps[S]], ...]
     name: str | None = None
 
     def __init__(
@@ -639,7 +696,7 @@ class Defer(RateOps):
         children = (*self.args, *(value for _, value in self.kwargs))
         return join_stages(*(rate_stage(child) for child in children))
 
-    def __rate_children__(self) -> tuple[RateOps, ...]:
+    def __rate_children__(self) -> tuple[RateOps[Any], ...]:
         return (*self.args, *(value for _, value in self.kwargs))
 
     def __flow_refs__(self) -> set[str]:
@@ -654,7 +711,7 @@ class Defer(RateOps):
             paths |= _field_paths(child)
         return paths
 
-    def __capture_children__(self) -> tuple[RateOps, ...]:
+    def __capture_children__(self) -> tuple[RateOps[Any], ...]:
         return self.__rate_children__()
 
     def __rate_bytes__(self) -> bytes:
@@ -695,7 +752,7 @@ def _grouped_arguments(args: Sequence[Any], kwargs: Mapping[str, Any]) -> list[t
 
 
 @register_rate_eval(Defer)
-def _eval_defer(expr: Defer, *, eval_child: Callable[[RateOps], Any], **_: Any) -> Any:
+def _eval_defer(expr: Defer, *, eval_child: Callable[[RateOps[Any]], Any], **_: Any) -> Any:
     """Evaluate ``expr.fn`` on its arguments. The return is aligned like any rate."""
     args = [eval_child(arg) for arg in expr.args]
     kwargs = {key: eval_child(value) for key, value in expr.kwargs}
@@ -718,7 +775,28 @@ def _eval_defer(expr: Defer, *, eval_child: Callable[[RateOps], Any], **_: Any) 
         ) from exc
 
 
-def defer(fn: Callable[..., Any], *, name: str | None = None) -> Callable[..., Defer]:
+class _Deferred(Protocol):
+    """What :func:`defer` returns: a call that builds a :class:`Defer` of the arguments' stage.
+
+    The stage is the largest of the arguments' stages. A call with only numbers and arrays is
+    run-stage; a save spec among the arguments makes it post-stage.
+    """
+
+    @overload
+    def __call__(self, *args: Operand, **kwargs: Operand) -> Defer[Run]: ...
+    @overload
+    def __call__[S: Post](
+        self, *args: RateOps[S] | Operand, **kwargs: RateOps[S] | Operand
+    ) -> Defer[S]: ...
+    @overload
+    def __call__(
+        self,
+        *args: RateOps[Any] | Operand | Quantity,
+        **kwargs: RateOps[Any] | Operand | Quantity,
+    ) -> Defer[Post]: ...
+
+
+def defer(fn: Callable[..., Any], *, name: str | None = None) -> _Deferred:
     """Wrap ``fn`` so calling it builds a :class:`Defer` node.
 
     ``defer(f)(Time(), Param("amp"))`` is the documented spelling.
@@ -759,7 +837,7 @@ def defer(fn: Callable[..., Any], *, name: str | None = None) -> Callable[..., D
     raises a ``TypeError`` naming the argument; see :class:`Defer`.
     """
 
-    def wrapped(*args: object, **kwargs: object) -> Defer:
+    def wrapped(*args: object, **kwargs: object) -> Defer[Any]:
         post = _post_operands(*args, *kwargs.values())
         if post is None:
             return Defer(fn, *args, name=name, **kwargs)
@@ -770,7 +848,7 @@ def defer(fn: Callable[..., Any], *, name: str | None = None) -> Callable[..., D
 
 
 @dataclass(frozen=True, slots=True)
-class ArrayConst(RateOps):
+class ArrayConst(RateOps[Run]):
     """Literal array rate (e.g. a static mixing matrix)."""
 
     value: Any
@@ -780,7 +858,7 @@ class ArrayConst(RateOps):
 
 
 @dataclass(frozen=True, slots=True)
-class TableInterp(RateOps):
+class TableInterp(RateOps[Step]):
     """Interpolate every column of a ``(T, K)`` table at one argument.
 
     ``times`` and ``values`` are literal arrays (:class:`ArrayConst`), not one
@@ -799,7 +877,7 @@ class TableInterp(RateOps):
     times: ArrayConst
     values: ArrayConst
     over: Property
-    arg: RateOps = Time()
+    arg: RateOps[Step] = Time()
     sharpness: float = 1.0
 
     def __post_init__(self) -> None:
@@ -839,7 +917,7 @@ class TableInterp(RateOps):
 
 
 @dataclass(frozen=True, slots=True)
-class Lookup(RateOps):
+class Lookup[S: Post = Any](RateOps[S]):
     """Gather one row of a table along its first axis.
 
     ``index`` is typically ``floor(Time() - year0)``. With ``clamp=True``
@@ -860,8 +938,8 @@ class Lookup(RateOps):
         TypeError: if ``table`` is a scalar.
     """
 
-    table: RateOps
-    index: RateOps
+    table: RateOps[S]
+    index: RateOps[S]
     clamp: bool = True
 
     def __init__(self, table: object, index: object, *, clamp: bool = True) -> None:
@@ -880,13 +958,13 @@ class Lookup(RateOps):
 class Multiply:
     """Multiply the previous aligned rate by ``value`` (optional ``where`` mask)."""
 
-    value: RateOps
+    value: RateOps[Step]
     where: Selector | None = None
     precedence: int | None = None
 
     def __init__(
         self,
-        value: object,
+        value: RateOps[Step] | Number,
         where: Selector | None = None,
         precedence: int | None = None,
     ) -> None:
@@ -899,13 +977,13 @@ class Multiply:
 class Overwrite:
     """Replace the previous aligned rate with ``value`` (optional ``where`` mask)."""
 
-    value: RateOps
+    value: RateOps[Step]
     where: Selector | None = None
     precedence: int | None = None
 
     def __init__(
         self,
-        value: object,
+        value: RateOps[Step] | Number,
         where: Selector | None = None,
         precedence: int | None = None,
     ) -> None:
@@ -919,14 +997,14 @@ class Transform:
     """Call ``fn(prev, *args)`` on the previous aligned rate."""
 
     fn: Callable[..., Any]
-    args: tuple[RateOps, ...]
+    args: tuple[RateOps[Step], ...]
     where: Selector | None = None
     precedence: int | None = None
 
     def __init__(
         self,
         fn: Callable[..., Any],
-        *args: object,
+        *args: RateOps[Step] | Number,
         where: Selector | None = None,
         precedence: int | None = None,
     ) -> None:
@@ -995,7 +1073,7 @@ def _field_ref_tree(schema: type, prefix: tuple[str, ...]) -> Any:
     return schema(*values)
 
 
-def _item_tree(schema: type, root: RateOps) -> Any:
+def _item_tree(schema: type, root: RateOps[Any]) -> Any:
     values: list[Any] = []
     fields = cast(tuple[str, ...], cast(Any, schema)._fields)
     for name in fields:
@@ -1005,7 +1083,7 @@ def _item_tree(schema: type, root: RateOps) -> Any:
     return schema(*values)
 
 
-def field_refs[T: NamedTuple](expr: RateOps, schema: type[T]) -> T:
+def field_refs[T: NamedTuple](expr: RateOps[Any], schema: type[T]) -> T:
     """A ``schema`` of rate nodes, one per field of ``expr``'s value.
 
     Nested NamedTuple field annotations become nested trees, so a bundle like
@@ -1033,7 +1111,7 @@ def field_refs[T: NamedTuple](expr: RateOps, schema: type[T]) -> T:
     return cast(T, _item_tree(schema, expr))
 
 
-def as_rate(value: object) -> RateOps:
+def as_rate(value: object) -> RateOps[Any]:
     """Coerce a scalar, array, save spec or rate node into a :class:`RateOps` expression.
 
     A save spec (``Compartments()``, ``FlowMass(...)``, ...) becomes the post-stage
@@ -1119,26 +1197,76 @@ def _binary(op: str, left: object, right: object) -> Any:
     return BinOp(op, as_rate(left), as_rate(right))
 
 
+@overload
+def exp[S1: Post](arg: RateOps[S1]) -> RateOps[S1]: ...
+@overload
+def exp(arg: Quantity) -> RateOps[Post]: ...
+@overload
+def exp(arg: float) -> RateOps[Run]: ...
+@overload
+def exp(arg: Output) -> Output: ...
+@overload
+def exp(arg: EvaluatedValue) -> Any: ...
 def exp(arg: object) -> Any:
     """Exponential. A rate node, or the value if ``arg`` is already evaluated."""
     return _unary("exp", arg)
 
 
+@overload
+def log[S1: Post](arg: RateOps[S1]) -> RateOps[S1]: ...
+@overload
+def log(arg: Quantity) -> RateOps[Post]: ...
+@overload
+def log(arg: float) -> RateOps[Run]: ...
+@overload
+def log(arg: Output) -> Output: ...
+@overload
+def log(arg: EvaluatedValue) -> Any: ...
 def log(arg: object) -> Any:
     """Natural log. A rate node, or the value if ``arg`` is already evaluated."""
     return _unary("log", arg)
 
 
+@overload
+def tanh[S1: Post](arg: RateOps[S1]) -> RateOps[S1]: ...
+@overload
+def tanh(arg: Quantity) -> RateOps[Post]: ...
+@overload
+def tanh(arg: float) -> RateOps[Run]: ...
+@overload
+def tanh(arg: Output) -> Output: ...
+@overload
+def tanh(arg: EvaluatedValue) -> Any: ...
 def tanh(arg: object) -> Any:
     """Hyperbolic tangent. A rate node, or the value if ``arg`` is already evaluated."""
     return _unary("tanh", arg)
 
 
+@overload
+def sqrt[S1: Post](arg: RateOps[S1]) -> RateOps[S1]: ...
+@overload
+def sqrt(arg: Quantity) -> RateOps[Post]: ...
+@overload
+def sqrt(arg: float) -> RateOps[Run]: ...
+@overload
+def sqrt(arg: Output) -> Output: ...
+@overload
+def sqrt(arg: EvaluatedValue) -> Any: ...
 def sqrt(arg: object) -> Any:
     """Square root. A rate node, or the value if ``arg`` is already evaluated."""
     return _unary("sqrt", arg)
 
 
+@overload
+def floor[S1: Post](arg: RateOps[S1]) -> RateOps[S1]: ...
+@overload
+def floor(arg: Quantity) -> RateOps[Post]: ...
+@overload
+def floor(arg: float) -> RateOps[Run]: ...
+@overload
+def floor(arg: Output) -> Output: ...
+@overload
+def floor(arg: EvaluatedValue) -> Any: ...
 def floor(arg: object) -> Any:
     """Round toward -inf. A rate node, or the value if ``arg`` is already evaluated.
 
@@ -1148,16 +1276,88 @@ def floor(arg: object) -> Any:
     return _unary("floor", arg)
 
 
+@overload
+def maximum[S1: Post, S2: Post](left: RateOps[S1], right: RateOps[S2]) -> RateOps[S1 | S2]: ...
+@overload
+def maximum[S1: Post](left: RateOps[S1], right: Operand) -> RateOps[S1]: ...
+@overload
+def maximum[S2: Post](left: Operand, right: RateOps[S2]) -> RateOps[S2]: ...
+@overload
+def maximum(left: Quantity, right: RateOps[Any] | Quantity | Operand) -> RateOps[Post]: ...
+@overload
+def maximum(left: RateOps[Any] | Operand, right: Quantity) -> RateOps[Post]: ...
+@overload
+def maximum(left: float, right: float) -> RateOps[Run]: ...
+@overload
+def maximum(left: Output, right: Output | EvaluatedValue | float) -> Output: ...
+@overload
+def maximum(left: EvaluatedValue | float, right: Output) -> Output: ...
+@overload
+def maximum(left: EvaluatedValue | float, right: EvaluatedValue | float) -> Any: ...
 def maximum(left: object, right: object) -> Any:
     """Pointwise maximum. A rate node, unless either side is already evaluated."""
     return _binary("maximum", left, right)
 
 
+@overload
+def minimum[S1: Post, S2: Post](left: RateOps[S1], right: RateOps[S2]) -> RateOps[S1 | S2]: ...
+@overload
+def minimum[S1: Post](left: RateOps[S1], right: Operand) -> RateOps[S1]: ...
+@overload
+def minimum[S2: Post](left: Operand, right: RateOps[S2]) -> RateOps[S2]: ...
+@overload
+def minimum(left: Quantity, right: RateOps[Any] | Quantity | Operand) -> RateOps[Post]: ...
+@overload
+def minimum(left: RateOps[Any] | Operand, right: Quantity) -> RateOps[Post]: ...
+@overload
+def minimum(left: float, right: float) -> RateOps[Run]: ...
+@overload
+def minimum(left: Output, right: Output | EvaluatedValue | float) -> Output: ...
+@overload
+def minimum(left: EvaluatedValue | float, right: Output) -> Output: ...
+@overload
+def minimum(left: EvaluatedValue | float, right: EvaluatedValue | float) -> Any: ...
 def minimum(left: object, right: object) -> Any:
     """Pointwise minimum. A rate node, unless either side is already evaluated."""
     return _binary("minimum", left, right)
 
 
+@overload
+def clip[S1: Post, S2: Post, S3: Post](
+    x: RateOps[S1], lo: RateOps[S2] | Operand | None = None, hi: RateOps[S3] | Operand | None = None
+) -> RateOps[S1 | S2 | S3]: ...
+@overload
+def clip[S2: Post, S3: Post](
+    x: Operand, lo: RateOps[S2], hi: RateOps[S3] | Operand | None = None
+) -> RateOps[S2 | S3]: ...
+@overload
+def clip[S3: Post](x: Operand, lo: Operand | None, hi: RateOps[S3]) -> RateOps[S3]: ...
+@overload
+def clip(
+    x: Quantity,
+    lo: RateOps[Any] | Quantity | Operand | None = None,
+    hi: RateOps[Any] | Quantity | Operand | None = None,
+) -> RateOps[Post]: ...
+@overload
+def clip(
+    x: RateOps[Any] | Operand, lo: Quantity, hi: RateOps[Any] | Quantity | Operand | None = None
+) -> RateOps[Post]: ...
+@overload
+def clip(
+    x: RateOps[Any] | Operand, lo: RateOps[Any] | Operand | None, hi: Quantity
+) -> RateOps[Post]: ...
+@overload
+def clip(
+    x: Output,
+    lo: Output | EvaluatedValue | float | None = None,
+    hi: Output | EvaluatedValue | float | None = None,
+) -> Output: ...
+@overload
+def clip(
+    x: EvaluatedValue | float,
+    lo: Output | EvaluatedValue | float | None = None,
+    hi: Output | EvaluatedValue | float | None = None,
+) -> Any: ...
 def clip(x: object, lo: object | None = None, hi: object | None = None) -> Any:
     """Clamp ``x`` to ``[lo, hi]`` via ``maximum`` / ``minimum``.
 
@@ -1208,7 +1408,7 @@ def _normalize_adjust(adjust: AdjustSpec) -> tuple[Adjustment, ...]:
     return tuple(as_adjust(item) for item in adjust)
 
 
-def rate_children(expr: RateOps) -> tuple[RateOps, ...]:
+def rate_children(expr: RateOps[Any]) -> tuple[RateOps[Any], ...]:
     """The rate-expression children of ``expr``: the one child walk every pass shares.
 
     Built-in nodes list their children here. Any other node returns what its
@@ -1256,7 +1456,7 @@ def rate_children(expr: RateOps) -> tuple[RateOps, ...]:
             return ()
 
 
-def _flow_refs(expr: RateOps) -> set[str]:
+def _flow_refs(expr: RateOps[Any]) -> set[str]:
     if isinstance(expr, FlowRef):
         return {expr.name}
     custom = getattr(expr, "__flow_refs__", None)
@@ -1277,14 +1477,14 @@ def _adjust_flow_refs(adj: Adjustment) -> set[str]:
     return _flow_refs(adj.value)
 
 
-def _flow_rate_refs(rate: RateOps, adjust: Sequence[Adjustment]) -> set[str]:
+def _flow_rate_refs(rate: RateOps[Any], adjust: Sequence[Adjustment]) -> set[str]:
     refs = _flow_refs(rate)
     for adj in adjust:
         refs |= _adjust_flow_refs(adj)
     return refs
 
 
-def _field_paths(expr: RateOps) -> set[tuple[str, ...]]:
+def _field_paths(expr: RateOps[Any]) -> set[tuple[str, ...]]:
     if isinstance(expr, FieldRef):
         return {expr.path}
     custom = getattr(expr, "__field_paths__", None)
@@ -1352,7 +1552,7 @@ def _selector_bytes(sel: Selector) -> bytes:
             raise TypeError(f"Unsupported selector {type(sel).__name__}.")
 
 
-def _rate_bytes(expr: RateOps) -> bytes:
+def _rate_bytes(expr: RateOps[Any]) -> bytes:
     match expr:
         case Const(value=value):
             return b"const" + np.float64(value).tobytes()

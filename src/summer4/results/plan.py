@@ -10,6 +10,7 @@ from typing import Any, ClassVar, Literal
 import numpy as np
 from numpy.typing import NDArray
 
+from summer4.flows._stage_markers import Post
 from summer4.flows.rates import RateOps, _flow_refs, _rate_bytes
 from summer4.properties import Property
 from summer4.selectors import Selector
@@ -36,47 +37,47 @@ class _PostOpChain:
     # Ahead of ndarray's own operators, as on RateOps.
     __array_priority__: ClassVar[int] = 1000
 
-    def _saved(self) -> RateOps:
+    def _saved(self) -> RateOps[Post]:
         from summer4.results.expr import Saved
 
         if not isinstance(self, (Compartments, FlowMass, SavedExpr, GroupedOutput)):
             raise TypeError(f"{type(self).__name__} is not a save spec.")
         return Saved(self)
 
-    def __add__(self, other: object) -> RateOps:
+    def __add__(self, other: Any) -> RateOps[Post]:
         return self._saved().__add__(other)
 
-    def __radd__(self, other: object) -> RateOps:
+    def __radd__(self, other: Any) -> RateOps[Post]:
         return self._saved().__radd__(other)
 
-    def __sub__(self, other: object) -> RateOps:
+    def __sub__(self, other: Any) -> RateOps[Post]:
         return self._saved().__sub__(other)
 
-    def __rsub__(self, other: object) -> RateOps:
+    def __rsub__(self, other: Any) -> RateOps[Post]:
         return self._saved().__rsub__(other)
 
-    def __mul__(self, other: object) -> RateOps:
+    def __mul__(self, other: Any) -> RateOps[Post]:
         return self._saved().__mul__(other)
 
-    def __rmul__(self, other: object) -> RateOps:
+    def __rmul__(self, other: Any) -> RateOps[Post]:
         return self._saved().__rmul__(other)
 
-    def __truediv__(self, other: object) -> RateOps:
+    def __truediv__(self, other: Any) -> RateOps[Post]:
         return self._saved().__truediv__(other)
 
-    def __rtruediv__(self, other: object) -> RateOps:
+    def __rtruediv__(self, other: Any) -> RateOps[Post]:
         return self._saved().__rtruediv__(other)
 
-    def __pow__(self, other: object) -> RateOps:
+    def __pow__(self, other: Any) -> RateOps[Post]:
         return self._saved().__pow__(other)
 
-    def __rpow__(self, other: object) -> RateOps:
+    def __rpow__(self, other: Any) -> RateOps[Post]:
         return self._saved().__rpow__(other)
 
-    def __neg__(self) -> RateOps:
+    def __neg__(self) -> RateOps[Post]:
         return self._saved().__neg__()
 
-    def __abs__(self) -> RateOps:
+    def __abs__(self) -> RateOps[Post]:
         return self._saved().__abs__()
 
     def __array_ufunc__(self, ufunc: Any, method: str, *inputs: Any, **kwargs: Any) -> Any:
@@ -91,10 +92,10 @@ class _PostOpChain:
     ) -> Any:
         return self._saved().__array_function__(func, types, args, kwargs)
 
-    def select(self, sel: Selector | np.ndarray) -> RateOps:
+    def select(self, sel: Selector | np.ndarray) -> RateOps[Post]:
         return self._saved().select(sel)
 
-    def sum_by(self, *props: Property | str, side: Side | None = None) -> RateOps:
+    def sum_by(self, *props: Property | str, side: Side | None = None) -> RateOps[Post]:
         return self._saved().sum_by(*props, side=side)
 
     def rolling(
@@ -104,48 +105,50 @@ class _PostOpChain:
         how: Any = "mean",
         center: bool = False,
         min_periods: int | None = None,
-    ) -> RateOps:
+    ) -> RateOps[Post]:
         return self._saved().rolling(window, how=how, center=center, min_periods=min_periods)
 
-    def cumsum(self, *, start: Any = None, end: Any = None) -> RateOps:
+    def cumsum(self, *, start: Any = None, end: Any = None) -> RateOps[Post]:
         return self._saved().cumsum(start=start, end=end)
 
     def cumulative_integral(
         self, *, start: Any = None, end: Any = None, method: Literal["trapezoid"] = "trapezoid"
-    ) -> RateOps:
+    ) -> RateOps[Post]:
         return self._saved().cumulative_integral(start=start, end=end, method=method)
 
-    def midpoint(self) -> RateOps:
+    def midpoint(self) -> RateOps[Post]:
         return self._saved().midpoint()
 
-    def integrate_intervals(self, method: Literal["trapezoid", "simpson"] = "trapezoid") -> RateOps:
+    def integrate_intervals(
+        self, method: Literal["trapezoid", "simpson"] = "trapezoid"
+    ) -> RateOps[Post]:
         return self._saved().integrate_intervals(method)
 
-    def integrate(self, method: Literal["trapezoid", "simpson"] = "trapezoid") -> RateOps:
+    def integrate(self, method: Literal["trapezoid", "simpson"] = "trapezoid") -> RateOps[Post]:
         return self._saved().integrate(method)
 
-    def between(self, t0: When, t1: When) -> RateOps:
+    def between(self, t0: When, t1: When) -> RateOps[Post]:
         return self._saved().between(t0, t1)
 
-    def reduce_by(self, grouping: TimeGrouping, how: ReduceHowArg = ReduceHow.SUM) -> RateOps:
+    def reduce_by(self, grouping: TimeGrouping, how: ReduceHowArg = ReduceHow.SUM) -> RateOps[Post]:
         return self._saved().reduce_by(grouping, how)
 
-    def resample(self, rule: CalendarRule, how: ReduceHowArg = ReduceHow.SUM) -> RateOps:
+    def resample(self, rule: CalendarRule, how: ReduceHowArg = ReduceHow.SUM) -> RateOps[Post]:
         return self._saved().resample(rule, how)
 
-    def at(self, when: Any) -> RateOps:
+    def at(self, when: Any) -> RateOps[Post]:
         return self._saved().at(when)
 
-    def at_times(self, ts: Any) -> RateOps:
+    def at_times(self, ts: Any) -> RateOps[Post]:
         return self._saved().at_times(ts)
 
-    def array(self) -> RateOps:
+    def array(self) -> RateOps[Post]:
         return self._saved().array()
 
-    def scalar(self) -> RateOps:
+    def scalar(self) -> RateOps[Post]:
         return self._saved().scalar()
 
-    def with_values(self, values: object) -> RateOps:
+    def with_values(self, values: object) -> RateOps[Post]:
         return self._saved().with_values(values)
 
 
@@ -240,11 +243,11 @@ class SavedExpr(_PostOpChain):
     depends on time, state or flows.
     """
 
-    expr: RateOps
+    expr: RateOps[Any]
     over: Property | None = None
     _digest: bytes = field(default=b"", repr=False, compare=False)
 
-    def __init__(self, expr: RateOps, over: Property | None = None) -> None:
+    def __init__(self, expr: RateOps[Any], over: Property | None = None) -> None:
         if not isinstance(expr, RateOps):
             raise TypeError(f"SavedExpr needs a rate expression, got {type(expr).__name__}.")
         if over is not None and not isinstance(over, Property):

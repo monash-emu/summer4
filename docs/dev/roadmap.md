@@ -321,7 +321,7 @@ core on import, and parallel MCMC chains when the devices allow.
 | 40 | M | CP6 | `feat/save-expressions` | `plans/save-expressions.plan.md` | Part C | done | CX32 |
 | 41 | M | CP6 | `feat/save-expressions` | `plans/save-expressions.plan.md` | Parts A, B | done | CX31 |
 | 42 | M | CP6 | `feat/callable-doors` | `plans/phase-m-revised.plan.md` | Step 42 | done | CX33 CX11 |
-| 43 | M | CP6 | `feat/typed-stages` | `plans/phase-m-revised.plan.md` | Step 43 | planned | CX34 |
+| 43 | M | CP6 | `feat/typed-stages` | `plans/phase-m-revised.plan.md` | Step 43 | done | CX34 |
 | 44 | M | CP6 | `docs/unified-lazy-idiom` | `plans/phase-m-revised.plan.md` | Step 44 | planned | — |
 | 45 | M | — | `chore/remove-deprecated-doors` | `plans/unified-lazy-idiom.plan.md` | Step 45 | done | — |
 | 46 | K | CP3 | `feat/calib-posterior-protocol` | `plans/tb-nh-joint-calibration.plan.md` | §4, §5 NH2 | done | CX21 CX22 CX35 |
@@ -3278,6 +3278,9 @@ Set step 42 `done`, step 43 `next`.
 
 ## Step 43 — `feat/typed-stages`
 
+**Landed:** feat/typed-stages, PR #102 (into `integrate/phase-m`), 2026-12-21.
+**Worker:** Claude sonnet; checker opus; attempts 2 (sonnet).
+
 ### Summary
 
 The stage becomes a type parameter, `RateOps[Run | Step | Post]`, so mypy rejects a post-solve
@@ -3379,6 +3382,41 @@ Set step 43 `done`, step 44 `next`.
 The design docs describe the one idiom, and `27-unified-lazy-idiom.ipynb` is written whole as
 the single user gate for Phase M. The step lands on `docs/unified-lazy-idiom`, merges into
 `integrate/phase-m`, and then opens the PR from `integrate/phase-m` into `main`.
+
+### What the previous worker left you
+
+Every code step of Phase M is on `integrate/phase-m`. What you document, as it actually landed
+(the step plans under `plans/` hold the detail and the deviations; `CHANGELOG.md` §
+Unreleased has an entry per step):
+
+- **36** `join_stages`, `contains_post`; a post node anywhere in a rate is rejected at
+  `compile`. **37/38** `results/expr.py` (`Saved`, `OutputRef`, `PostOp`, `PostValue`,
+  `as_post`, `eval_post`); `OutputExpr` is deleted; a parameter-only output is stored as
+  written and comes back in `Result.arrays`.
+- **53** post-ops on any time-dependent expression; operators and ufuncs on save specs;
+  `between` / `reduce_by` / `resample`; `expr[key]` builds an `Item`; a `defer`red function
+  may return a tuple, NamedTuple or mapping (nested too), read with `field_refs`; a
+  `keep=False` bundle can be read by field; naming a whole bundle as a returned output raises.
+  Not supported (see `futureplans/`): comparisons and `np.where`, `np.sum` / `np.cumsum` of an
+  output, multi-property saved expressions. `FlowMass("a") - FlowMass("b")` on two different
+  flows cannot be combined per edge; sum each first.
+- **54** `PosteriorRuns.arrays`, `array_names`, `samples()` from either store,
+  `array_quantiles()` (a dict scenario → frame indexed by `q`).
+- **42** `custom_kind(fn, *args)`; a bare callable `kind` raises.
+- **43** `RateOps[S]`, markers `Post` / `Step` / `Run` exported from `summer4.flows`; the
+  typing gaps are listed in the CHANGELOG entry (more than the plan's three: use that list).
+  `linear` and friends are imported from `summer4.timevarying`.
+- `docs/guide/04-derived-outputs.ipynb` already has a short section from step 53 (a
+  cumulative integral of an expression, R0, a two-output `defer`); extend or tidy it, do not
+  duplicate it.
+- For notebook 27 section F: `tests/test_typed_stages.py` shows how to call `mypy.api.run`
+  with the project config (it needs the working directory to be the repo root, or
+  `--config-file` with an absolute path plus `MYPYPATH`); the notebook must run from
+  `examples/notebooks/` under `tests/test_notebooks.py`, so resolve the repo root from the
+  notebook's location and say plainly in the notebook if mypy is not installed.
+- Guide notebooks (`docs/guide/*.ipynb`) are executed only by the docs build; example
+  notebooks by `pixi run test-notebooks`.
+- Pass pytest explicit paths through `laptop-run.sh`: a bare `pytest -q` runs the whole suite.
 
 ### Worker
 
