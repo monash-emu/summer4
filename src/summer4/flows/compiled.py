@@ -48,7 +48,14 @@ from summer4.flows.rates import (
     _lookup_path,
     _rate_bytes,
 )
-from summer4.flows.stages import HoistTable, Prepared, PrepareFn, box_float_leaves, rate_stage
+from summer4.flows.stages import (
+    HoistTable,
+    Prepared,
+    PrepareFn,
+    box_float_leaves,
+    contains_post,
+    rate_stage,
+)
 from summer4.flows.types import FlowLike
 from summer4.properties import Property
 from summer4.propertymap import PropertyMap
@@ -493,7 +500,7 @@ def _reject_post_roots(flow: FlowEdges) -> None:
             roots.extend(adj.args)
     roots.extend(split_roots(flow))
     for root in roots:
-        if rate_stage(root) == "post":
+        if contains_post(root):
             raise ValueError(
                 f"Flow {flow.name}: a rate cannot read a post-solve output. "
                 "Outputs exist only after the solve; "
@@ -514,7 +521,7 @@ def eval_closed(expr: RateOps, derived: object) -> Any:
     if not isinstance(expr, RateOps):
         raise TypeError(f"eval_closed expects a rate expression, got {type(expr).__name__}.")
     stage = rate_stage(expr)
-    if stage == "post":
+    if stage == "post" or contains_post(expr):
         raise ValueError(
             "eval_closed only evaluates parameter-only expressions "
             "(constants and parameters, including exp, log, tanh and pow of them). "

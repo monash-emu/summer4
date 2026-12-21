@@ -12,7 +12,7 @@ from numpy.typing import NDArray
 
 from summer4.flows.join import selector_properties
 from summer4.flows.rates import Const, RateOps, _rate_bytes, as_rate
-from summer4.flows.stages import rate_stage
+from summer4.flows.stages import contains_post, rate_stage
 from summer4.jax.propertydata import PropertyData
 from summer4.properties import Property
 from summer4.propertymap import PropertyMap
@@ -294,7 +294,7 @@ def _validate_base_value(value: BaseValue) -> BaseValue:
     if isinstance(value, (int, float, np.integer, np.floating)):
         return float(value)
     if isinstance(value, RateOps):
-        stage = rate_stage(value)
+        stage = "post" if contains_post(value) else rate_stage(value)
         if stage != "run":
             raise ValueError(
                 f"Base value rate expression must be run-stage, got {stage}-stage {value!r}."
@@ -337,7 +337,7 @@ def _validate_weights(split: Split, prop: Property) -> tuple[tuple[str, ...] | N
                 concrete.append(concrete_f)
                 continue
             if isinstance(w, RateOps):
-                stage = rate_stage(w)
+                stage = "post" if contains_post(w) else rate_stage(w)
                 if stage != "run":
                     raise ValueError(
                         f"Split on {prop.name!r}: weight for {trait!r} must be run-stage, "
@@ -368,7 +368,7 @@ def _validate_weights(split: Split, prop: Property) -> tuple[tuple[str, ...] | N
                 coerced[trait] = float(w)
         return keys, coerced
     if isinstance(weights, RateOps):
-        stage = rate_stage(weights)
+        stage = "post" if contains_post(weights) else rate_stage(weights)
         if stage != "run":
             raise ValueError(
                 f"Split on {prop.name!r}: weights RateOps must be run-stage, got {stage}-stage."

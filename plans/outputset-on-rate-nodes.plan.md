@@ -71,3 +71,10 @@ array argument, the stage cache, operator coercion types, deferred plain values.
 7. No `docs/` page other than `docs/evaluation/composability.md` and `docs/dev/roadmap.md` named
    `OutputExpr`; `docs/dev/rate-expressions.md` got a paragraph describing the one node set
    instead. No notebook needed an edit.
+
+## Fix round 1
+
+- `contains_post(expr)` added to `src/summer4/flows/stages.py`: an iterative, identity-seen walk over `rate_children` that is true when any node's `__rate_stage__` hook says `"post"`. `rate_stage` trusts the hook of `ForceOfInfection` (`"step"`) and `ReduceWeights` (`"run"`), so a post node under one slipped past the old `rate_stage(root) == "post"` check and failed at trace time. Used in `_reject_post_roots`, `eval_closed` (post branch), and the base-value and split-weight validators in `initial.py` (same messages, reported as post-stage). `rate_children` already descends through the `__rate_children__` hooks of `ForceOfInfection` and `ReduceWeights`, so it was not widened.
+- `_post_operands` (`flows/rates.py`) now classifies operands with `node_stage` and one fresh cache per call, so a shared-node DAG (`y = y + y`) builds in linear time per step instead of exponential.
+- Tests: `tests/test_stage_lattice.py` (post under FOI, post split proportion, `eval_closed`, initial population, 40-doubling DAG); `tests/test_post_nodes.py` (hook-call counting for `node_stage` and `eval_post`).
+- Not fixed, still exponential on a shared DAG: the unmemoised `rate_stage` itself and its callers (`build_hoist_table`, compile paths), `_rate_bytes`.

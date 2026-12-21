@@ -256,12 +256,12 @@ def _post_operands(*operands: object) -> tuple[RateOps, ...] | None:
     ordinary rate-expression behaviour. This is the single coercion rule behind the
     operators, :func:`_unary`, :func:`_binary`, :func:`clip` and the NumPy dispatch.
     """
-    from summer4.flows.stages import rate_stage
-    from summer4.results.expr import _SAVE_SPECS, as_post
+    from summer4.results.expr import _SAVE_SPECS, as_post, node_stage
 
+    stages: dict[int, Any] = {}  # one identity-memoised walk per call: shared nodes cost once
     for operand in operands:
         if isinstance(operand, _SAVE_SPECS) or (
-            isinstance(operand, RateOps) and rate_stage(operand) == "post"
+            isinstance(operand, RateOps) and node_stage(operand, stages) == "post"
         ):
             return tuple(as_post(value) for value in operands)
     return None

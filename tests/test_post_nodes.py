@@ -5,7 +5,7 @@ from __future__ import annotations
 import subprocess
 import sys
 from collections.abc import Callable
-from typing import Any, NamedTuple
+from typing import Any, ClassVar, NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -50,6 +50,7 @@ from summer4.results.expr import (
     Saved,
     as_post,
     eval_post,
+    node_stage,
 )
 from summer4.results.outputset import _is_numeric
 from summer4.results.plan import Quantity
@@ -448,7 +449,60 @@ def test_post_op_equality_is_identity_so_array_arguments_are_safe() -> None:
     assert len({first, second}) == 2
 
 
-def test_eval_post_classifies_each_node_once() -> None:
+class _CountingRun(RateOps):
+    """Test node whose stage hook counts its calls, by instance id."""
+
+    calls: ClassVar[dict[int, int]] = {}
+
+    def __rate_stage__(self) -> str:
+        self.calls[id(self)] = self.calls.get(id(self), 0) + 1
+        return "run"
+
+    def __rate_bytes__(self) -> bytes:
+        return b"counting-run"
+
+
+def test_node_stage_calls_a_stage_hook_once_per_shared_node() -> None:
+    leaf = _CountingRun()
+    node: Any = leaf
+    for _ in range(12):
+        node = node + node  # a 2**12-path DAG over one node
+    _CountingRun.calls.clear()  # building classified operands too
+    assert node_stage(node, {}) == "run"
+    assert _CountingRun.calls == {id(leaf): 1}
+
+
+def test_eval_post_classifies_each_node_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    import summer4.flows.stages as stages_mod
+
+    counts: dict[int, int] = {}
+    real = stages_mod.rate_stage
+
+    def counting(expr: RateOps) -> Any:
+        counts[id(expr)] = counts.get(id(expr), 0) + 1
+        return real(expr)
+
+    monkeypatch.setattr(stages_mod, "rate_stage", counting)
+    shared = Param("s")  # a run-stage subtree reached by every layer of the DAG
+    node: Any = TOT
+    for _ in range(10):
+        node = node + shared * node
+    outputs = _base_set()
+    named = outputs.evaluate(RESULT, PARAMS, names=["pop", "flow", "tot"])
+    counts.clear()
+    eval_post(
+        node,
+        result=RESULT,
+        params=PARAMS,
+        key_for=_key_for(outputs),
+        computed={n: named[n] for n in ("pop", "flow", "tot")},
+        memo={},
+    )
+    assert counts  # the shared Param subtree was classified through rate_stage
+    assert max(counts.values()) == 1
+
+
+def test_eval_post_fills_the_stage_cache() -> None:
     node = TOT
     for _ in range(40):
         node = node + 1.0
