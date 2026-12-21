@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import date
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, cast
 
@@ -49,6 +50,7 @@ from summer4.results.plan import (
 )
 from summer4.results.result import Result
 from summer4.selectors import Selector, SelectorOps
+from summer4.time import TimeGrouping
 
 if TYPE_CHECKING:
     from summer4.flows.stages import Stage
@@ -69,7 +71,16 @@ OUTPUT_CALLS = frozenset(
 )
 """The :class:`~summer4.results.output.Output` methods a :class:`PostOp` may call by name."""
 
-POST_METHODS = OUTPUT_CALLS | {"array", "scalar", "with_values"}
+POST_METHODS = OUTPUT_CALLS | {
+    "array",
+    "scalar",
+    "with_values",
+    "between",
+    "reduce_by",
+    "resample",
+}
+"""Every name a rate expression offers as a post-op: :data:`OUTPUT_CALLS`, the three
+array-valued ones, and the time-axis methods ``between``, ``reduce_by`` and ``resample``."""
 
 _SAVE_SPECS = (Compartments, FlowMass, SavedExpr, GroupedOutput)
 
@@ -89,14 +100,39 @@ def apply_deferred(fn: Callable[..., Any], args: list[Any], kwargs: dict[str, An
     times and dims. With no :class:`Output` argument (only arrays from
     :meth:`~summer4.results.output.Output.array`, numbers and parameters) the value is
     returned as is.
-    """
-    import jax.numpy as jnp
 
+    A ``tuple`` (including a ``NamedTuple``) or a ``Mapping`` is a bundle of values:
+    the contract is applied to each field separately and a value of the same
+    container type is returned, so ``field_refs`` can name each field.
+    """
     result = fn(*args, **kwargs)
-    if isinstance(result, Output):
-        return result
     label = getattr(fn, "__name__", repr(fn))
     first = next((value for value in (*args, *kwargs.values()) if isinstance(value, Output)), None)
+    if isinstance(result, tuple):
+        names = getattr(result, "_fields", None) or tuple(range(len(result)))
+        fields = [
+            _apply_contract(label, first, value, f"field {name!r}")
+            for name, value in zip(names, result, strict=True)
+        ]
+        if hasattr(result, "_fields"):
+            return type(result)(*fields)
+        return tuple(fields)
+    if isinstance(result, Mapping):
+        mapped = {
+            key: _apply_contract(label, first, value, f"field {key!r}")
+            for key, value in result.items()
+        }
+        rebuild: Callable[[dict[Any, Any]], Any] = type(result)
+        return mapped if type(result) is dict else rebuild(mapped)
+    return _apply_contract(label, first, result, None)
+
+
+def _apply_contract(label: str, first: Output | None, result: Any, where: str | None) -> Any:
+    """The return contract of :func:`~summer4.flows.rates.defer` for one value."""
+    import jax.numpy as jnp
+
+    if isinstance(result, Output):
+        return result
     if first is None:
         return result
     if isinstance(first.values, PropertyData):
@@ -105,8 +141,9 @@ def apply_deferred(fn: Callable[..., Any], args: list[Any], kwargs: dict[str, An
         want = tuple(jnp.shape(first.values))
     got = tuple(jnp.shape(result))
     if got != want:
+        what = "returned" if where is None else f"returned, in {where},"
         raise TypeError(
-            f"defer({label}) returned an array of shape {got}; it must return an Output "
+            f"defer({label}) {what} an array of shape {got}; it must return an Output "
             f"or an array of the first Output argument's shape {want}."
         )
     if isinstance(first.values, PropertyData):
@@ -128,6 +165,17 @@ def _arg_bytes(arg: object) -> bytes:
         return b"s" + _selector_bytes(cast(Selector, arg))
     if isinstance(arg, np.ndarray):
         return b"a" + _array_bytes(arg)
+    if isinstance(arg, TimeGrouping):
+        return b"g" + b"|".join(
+            [
+                _array_bytes(arg.segment_ids),
+                _array_bytes(arg.counts),
+                _array_bytes(arg.starts),
+                repr((arg.n_groups, arg.labels, arg.rule)).encode(),
+            ]
+        )
+    if isinstance(arg, (date, np.datetime64)):
+        return b"t" + repr(arg).encode()
     raise TypeError(f"PostOp cannot digest an argument of type {type(arg).__name__}.")
 
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
 
 import numpy as np
 from numpy.typing import NDArray
@@ -13,6 +13,7 @@ from numpy.typing import NDArray
 from summer4.flows.rates import RateOps, _flow_refs, _rate_bytes
 from summer4.properties import Property
 from summer4.selectors import Selector
+from summer4.time import CalendarRule, ReduceHow, ReduceHowArg, TimeGrouping, When
 
 type Side = Literal["source", "dest"]
 type Quantity = Compartments | FlowMass | SavedExpr | GroupedOutput
@@ -25,10 +26,15 @@ class _PostOpChain:
     quantity; :meth:`~summer4.results.outputset.OutputSet.evaluate` applies the
     chain. Each method wraps the spec as a :class:`~summer4.results.expr.Saved`
     leaf and calls the same method on it, so the result is a post-stage
-    :class:`~summer4.flows.rates.RateOps` expression.
+    :class:`~summer4.flows.rates.RateOps` expression. The operators (``2 * FlowMass("inf")``)
+    and NumPy ufuncs (``np.exp(FlowMass("inf"))``) do the same: they build post nodes.
+    Comparisons are not defined, so a save spec keeps its dataclass equality and hash.
     """
 
     __slots__ = ()
+
+    # Ahead of ndarray's own operators, as on RateOps.
+    __array_priority__: ClassVar[int] = 1000
 
     def _saved(self) -> RateOps:
         from summer4.results.expr import Saved
@@ -36,6 +42,54 @@ class _PostOpChain:
         if not isinstance(self, (Compartments, FlowMass, SavedExpr, GroupedOutput)):
             raise TypeError(f"{type(self).__name__} is not a save spec.")
         return Saved(self)
+
+    def __add__(self, other: object) -> RateOps:
+        return self._saved().__add__(other)
+
+    def __radd__(self, other: object) -> RateOps:
+        return self._saved().__radd__(other)
+
+    def __sub__(self, other: object) -> RateOps:
+        return self._saved().__sub__(other)
+
+    def __rsub__(self, other: object) -> RateOps:
+        return self._saved().__rsub__(other)
+
+    def __mul__(self, other: object) -> RateOps:
+        return self._saved().__mul__(other)
+
+    def __rmul__(self, other: object) -> RateOps:
+        return self._saved().__rmul__(other)
+
+    def __truediv__(self, other: object) -> RateOps:
+        return self._saved().__truediv__(other)
+
+    def __rtruediv__(self, other: object) -> RateOps:
+        return self._saved().__rtruediv__(other)
+
+    def __pow__(self, other: object) -> RateOps:
+        return self._saved().__pow__(other)
+
+    def __rpow__(self, other: object) -> RateOps:
+        return self._saved().__rpow__(other)
+
+    def __neg__(self) -> RateOps:
+        return self._saved().__neg__()
+
+    def __abs__(self) -> RateOps:
+        return self._saved().__abs__()
+
+    def __array_ufunc__(self, ufunc: Any, method: str, *inputs: Any, **kwargs: Any) -> Any:
+        return self._saved().__array_ufunc__(ufunc, method, *inputs, **kwargs)
+
+    def __array_function__(
+        self,
+        func: Any,
+        types: Any,
+        args: tuple[Any, ...],
+        kwargs: Mapping[str, Any],
+    ) -> Any:
+        return self._saved().__array_function__(func, types, args, kwargs)
 
     def select(self, sel: Selector | np.ndarray) -> RateOps:
         return self._saved().select(sel)
@@ -69,6 +123,15 @@ class _PostOpChain:
 
     def integrate(self, method: Literal["trapezoid", "simpson"] = "trapezoid") -> RateOps:
         return self._saved().integrate(method)
+
+    def between(self, t0: When, t1: When) -> RateOps:
+        return self._saved().between(t0, t1)
+
+    def reduce_by(self, grouping: TimeGrouping, how: ReduceHowArg = ReduceHow.SUM) -> RateOps:
+        return self._saved().reduce_by(grouping, how)
+
+    def resample(self, rule: CalendarRule, how: ReduceHowArg = ReduceHow.SUM) -> RateOps:
+        return self._saved().resample(rule, how)
 
     def at(self, when: Any) -> RateOps:
         return self._saved().at(when)
