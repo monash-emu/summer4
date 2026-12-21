@@ -11,6 +11,14 @@ Narrative release notes for the documentation site live in
 
 ## [Unreleased]
 
+### Fixed
+
+- **`Split` mapping weights land on the right traits whatever order the keys are in.** The
+  weight table was stacked in the mapping's insertion order but looked up by trait code, so
+  `Split(age, {"old": 0.3, "young": 0.7})` on `Property("age", ("young", "old"))` gave young
+  0.3 and old 0.7, with no error (and likewise with `REMAINDER`). Mappings whose keys were
+  already in the property's trait order are unaffected.
+
 ## [0.3.0a6] — 2026-11-27
 
 Tag: [`v0.3.0a6`](https://github.com/monash-emu/summer4/releases/tag/v0.3.0a6)
