@@ -11,6 +11,29 @@ Narrative release notes for the documentation site live in
 
 ## [Unreleased]
 
+### Changed
+
+- `OutputSet` stores and evaluates one expression type, `RateOps`, with the post-solve
+  stage on the same nodes as rates (roadmap step 38, closes `CX30`). `OutputExpr` is gone:
+  `outputs.ref(name)` and the chains on a save spec (`Compartments().sum_by()`) now return
+  rate-expression nodes, with the same post-ops, arithmetic, NumPy ufuncs and `defer`, and
+  the same values.
+- The post-op names (`select`, `sum_by`, `rolling`, `cumsum`, `cumulative_integral`,
+  `midpoint`, `integrate_intervals`, `integrate`, `at`, `at_times`, `array`, `scalar`,
+  `with_values`) are now methods of every rate expression, so `Param("x").at` is a method.
+  A nested parameter path that collides with one is written `Param("x")["at"]`. A post-op
+  on an expression that is not post-stage raises `TypeError` naming its stage. A rate
+  expression cannot be iterated.
+- `Defer` accepts post-stage arguments (such as `outputs.ref(...)`); `defer(f)(...)` passes
+  numbers, `int`, `bool` and arrays to `f` as written.
+
+### Added
+
+- A parameter-only expression can be assigned as an output (`outputs["r0"] = Param("b") /
+  Param("g")`); it comes back as an array in `Result.arrays`.
+- `Param("b") * FlowMass("infection")` builds an expression: a rate expression accepts a
+  save spec.
+
 ## [0.3.0a6] — 2026-11-27
 
 Tag: [`v0.3.0a6`](https://github.com/monash-emu/summer4/releases/tag/v0.3.0a6)

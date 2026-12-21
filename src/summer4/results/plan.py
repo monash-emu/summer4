@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal
+from typing import Any, Literal
 
 import numpy as np
 from numpy.typing import NDArray
@@ -14,33 +14,34 @@ from summer4.flows.rates import RateOps, _flow_refs, _rate_bytes
 from summer4.properties import Property
 from summer4.selectors import Selector
 
-if TYPE_CHECKING:
-    from summer4.results.outputset import OutputExpr
-
 type Side = Literal["source", "dest"]
 type Quantity = Compartments | FlowMass | SavedExpr | GroupedOutput
 
 
-class _OutputExprChain:
+class _PostOpChain:
     """Record post-ops on a save spec for :class:`~summer4.results.outputset.OutputSet`.
 
     ``Compartments().sum_by()`` does not reduce at save time. The save is the
     quantity; :meth:`~summer4.results.outputset.OutputSet.evaluate` applies the
-    chain. Arithmetic on the returned expression is the same idea.
+    chain. Each method wraps the spec as a :class:`~summer4.results.expr.Saved`
+    leaf and calls the same method on it, so the result is a post-stage
+    :class:`~summer4.flows.rates.RateOps` expression.
     """
 
     __slots__ = ()
 
-    def _as_output_expr(self) -> OutputExpr:
-        from summer4.results.outputset import OutputExpr
+    def _saved(self) -> RateOps:
+        from summer4.results.expr import Saved
 
-        return OutputExpr.leaf(self)
+        if not isinstance(self, (Compartments, FlowMass, SavedExpr, GroupedOutput)):
+            raise TypeError(f"{type(self).__name__} is not a save spec.")
+        return Saved(self)
 
-    def select(self, sel: Selector | np.ndarray) -> OutputExpr:
-        return self._as_output_expr().select(sel)
+    def select(self, sel: Selector | np.ndarray) -> RateOps:
+        return self._saved().select(sel)
 
-    def sum_by(self, *props: Property | str, side: Side | None = None) -> OutputExpr:
-        return self._as_output_expr().sum_by(*props, side=side)
+    def sum_by(self, *props: Property | str, side: Side | None = None) -> RateOps:
+        return self._saved().sum_by(*props, side=side)
 
     def rolling(
         self,
@@ -49,48 +50,44 @@ class _OutputExprChain:
         how: Any = "mean",
         center: bool = False,
         min_periods: int | None = None,
-    ) -> OutputExpr:
-        return self._as_output_expr().rolling(
-            window, how=how, center=center, min_periods=min_periods
-        )
+    ) -> RateOps:
+        return self._saved().rolling(window, how=how, center=center, min_periods=min_periods)
 
-    def cumsum(self, *, start: Any = None, end: Any = None) -> OutputExpr:
-        return self._as_output_expr().cumsum(start=start, end=end)
+    def cumsum(self, *, start: Any = None, end: Any = None) -> RateOps:
+        return self._saved().cumsum(start=start, end=end)
 
     def cumulative_integral(
         self, *, start: Any = None, end: Any = None, method: Literal["trapezoid"] = "trapezoid"
-    ) -> OutputExpr:
-        return self._as_output_expr().cumulative_integral(start=start, end=end, method=method)
+    ) -> RateOps:
+        return self._saved().cumulative_integral(start=start, end=end, method=method)
 
-    def midpoint(self) -> OutputExpr:
-        return self._as_output_expr().midpoint()
+    def midpoint(self) -> RateOps:
+        return self._saved().midpoint()
 
-    def integrate_intervals(
-        self, method: Literal["trapezoid", "simpson"] = "trapezoid"
-    ) -> OutputExpr:
-        return self._as_output_expr().integrate_intervals(method)
+    def integrate_intervals(self, method: Literal["trapezoid", "simpson"] = "trapezoid") -> RateOps:
+        return self._saved().integrate_intervals(method)
 
-    def integrate(self, method: Literal["trapezoid", "simpson"] = "trapezoid") -> OutputExpr:
-        return self._as_output_expr().integrate(method)
+    def integrate(self, method: Literal["trapezoid", "simpson"] = "trapezoid") -> RateOps:
+        return self._saved().integrate(method)
 
-    def at(self, when: Any) -> OutputExpr:
-        return self._as_output_expr().at(when)
+    def at(self, when: Any) -> RateOps:
+        return self._saved().at(when)
 
-    def at_times(self, ts: Any) -> OutputExpr:
-        return self._as_output_expr().at_times(ts)
+    def at_times(self, ts: Any) -> RateOps:
+        return self._saved().at_times(ts)
 
-    def array(self) -> OutputExpr:
-        return self._as_output_expr().array()
+    def array(self) -> RateOps:
+        return self._saved().array()
 
-    def scalar(self) -> OutputExpr:
-        return self._as_output_expr().scalar()
+    def scalar(self) -> RateOps:
+        return self._saved().scalar()
 
-    def with_values(self, values: object) -> OutputExpr:
-        return self._as_output_expr().with_values(values)
+    def with_values(self, values: object) -> RateOps:
+        return self._saved().with_values(values)
 
 
 @dataclass(frozen=True, slots=True, init=False)
-class Compartments(_OutputExprChain):
+class Compartments(_PostOpChain):
     """Save compartment densities (optionally filtered / reduced at save time).
 
     ``group_by=age`` saves one value per age instead of every compartment.
@@ -119,7 +116,7 @@ def flow_names(flow: str | tuple[str, ...]) -> tuple[str, ...]:
 
 
 @dataclass(frozen=True, slots=True, init=False)
-class FlowMass(_OutputExprChain):
+class FlowMass(_PostOpChain):
     """Per-edge mass. Reduce *here* so the buffer is ``(n_saves, n_kept)``.
 
     ``flow`` is one name or several. Several flows are summed at each save
@@ -151,7 +148,7 @@ class FlowMass(_OutputExprChain):
 
 
 @dataclass(frozen=True, slots=True)
-class GroupedOutput(_OutputExprChain):
+class GroupedOutput(_PostOpChain):
     """Save a :class:`~summer4.flows.rates.Capture`d :class:`GroupedRate` by name.
 
     The resulting output is a :class:`~summer4.jax.propertydata.PropertyData`
@@ -163,7 +160,7 @@ class GroupedOutput(_OutputExprChain):
 
 
 @dataclass(frozen=True, slots=True, eq=False, init=False)
-class SavedExpr(_OutputExprChain):
+class SavedExpr(_PostOpChain):
     """Save the value of a rate expression at every save time.
 
     ``expr`` is any rate expression: ``Param("b") * exp(Time())``, a

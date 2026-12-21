@@ -4,10 +4,22 @@ from __future__ import annotations
 
 import pytest
 
-from summer4 import EntryFlow, FlowModel, InitialPopulation, Property, PropertyMap
+from summer4 import (
+    Compartments,
+    EntryFlow,
+    FlowModel,
+    InitialPopulation,
+    OutputSet,
+    Property,
+    PropertyMap,
+    Split,
+    TransitionFlow,
+)
+from summer4.epi import FOIKind, ForceOfInfection
 from summer4.flows.compiled import eval_closed
-from summer4.flows.rates import Item, Multiply, Param, RateOps, Time, defer, exp
-from summer4.flows.stages import build_hoist_table, join_stages, rate_stage
+from summer4.flows.rates import Item, Multiply, Param, RateOps, Time, as_rate, defer, exp
+from summer4.flows.stages import build_hoist_table, contains_post, join_stages, rate_stage
+from summer4.results.expr import node_stage
 
 
 class _Post(RateOps):
@@ -102,3 +114,82 @@ def test_hoist_slots_the_parameter_product_beside_a_post_node() -> None:
     assert entry.node is product
     assert entry.part == "value"
     assert table.slot == {(id(product), "value"): 0}
+
+
+_STATE = Property("state", ("S", "I"))
+
+
+def _foi(contact_rate: RateOps) -> ForceOfInfection:
+    return ForceOfInfection(
+        "infection", infectious=_STATE["I"], kind=FOIKind.FREQUENCY, contact_rate=contact_rate
+    )
+
+
+def _foi_model(contact_rate: RateOps) -> FlowModel:
+    model = FlowModel(PropertyMap.from_property(_STATE))
+    model.add_flow(TransitionFlow("inf", _STATE["S"], _STATE["I"], _foi(contact_rate)))
+    return model
+
+
+@pytest.mark.parametrize(
+    "hidden",
+    [_Post(), as_rate(Compartments()), OutputSet().ref("x"), Param("a") * _Post()],
+    ids=["test-node", "save-spec", "output-ref", "product"],
+)
+def test_post_node_under_fixed_stage_foi_is_rejected_at_compile(hidden: RateOps) -> None:
+    assert rate_stage(_foi(hidden)) == "step"  # the hole: the hook hides the post child
+    with pytest.raises(ValueError, match="cannot read a post-solve output"):
+        _foi_model(hidden).compile()
+
+
+def test_contains_post_sees_through_fixed_stage_nodes() -> None:
+    foi_rate = _foi(_Post())
+    assert contains_post(foi_rate)
+    assert not contains_post(_foi(Param("a")))
+    assert not contains_post(Param("a") * Time())
+
+
+def test_post_stage_split_proportion_is_rejected_at_compile() -> None:
+    focus = Property("focus", ("lo", "hi"))
+    pmap = PropertyMap.from_property(_STATE).stratify(focus, where=_STATE["I"])
+    model = FlowModel(pmap)
+    model.add_flow(
+        TransitionFlow(
+            "inf",
+            _STATE["S"],
+            _STATE["I"],
+            0.1,
+            split={focus: {"lo": 1 - _Post(), "hi": _Post()}},
+        )
+    )
+    with pytest.raises(ValueError, match="cannot read a post-solve output"):
+        model.compile()
+
+
+def test_eval_closed_rejects_post_hidden_under_fixed_stage_node() -> None:
+    foi_rate = _foi(_Post())
+    with pytest.raises(ValueError, match="post-solve output"):
+        eval_closed(foi_rate, {})
+
+
+def test_initial_population_rejects_post_hidden_under_fixed_stage_node() -> None:
+    age = Property("age", ("0", "5"))
+    pmap = PropertyMap.from_property(age)
+    hidden = _foi(_Post())
+    with pytest.raises(ValueError, match="must be run-stage, got post-stage"):
+        InitialPopulation({age["0"]: hidden}).compile(pmap)
+    with pytest.raises(ValueError, match="got post-stage"):
+        InitialPopulation({age["0"]: 1.0}, splits=(Split(age, hidden),)).compile(pmap)
+
+
+def test_building_a_shared_dag_is_not_exponential() -> None:
+    # 40 doublings share nodes; unmemoised classification would take hours. A
+    # generous wall-clock bound is a few seconds; the test passing is the assertion.
+    y: RateOps = Param("a") * Time()
+    for _ in range(40):
+        y = y + y
+    assert node_stage(y, {}) == "step"
+    z: RateOps = as_rate(Compartments()) * 1.0
+    for _ in range(40):
+        z = z + z
+    assert node_stage(z, {}) == "post"

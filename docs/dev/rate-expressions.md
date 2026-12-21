@@ -252,6 +252,18 @@ To save an expression, assign it: `outputs[name] = expr` in an `OutputSet`, or
 `SavedExpr(expr)` in a raw `SavePlan`. The `derived_fn` argument to `compile`,
 `SaveFn` and `ComputedValue` were removed in step 41.
 
+An `OutputSet` holds the same `RateOps` nodes as a flow rate, with a third stage after
+the solve (`run < step < post`). `outputs.ref(name)` and a chain on a save spec
+(`Compartments().sum_by()`) are post-stage nodes. They take the post-op methods of
+`RateOps` (`select`, `sum_by`, `rolling`, `cumsum`, `cumulative_integral`, `midpoint`,
+`integrate_intervals`, `integrate`, `at`, `at_times`, `array`, `scalar`, `with_values`),
+arithmetic, NumPy ufuncs and `defer`; a plain number or array combined with one reaches the
+evaluation as written. A post-op on a run- or step-stage expression raises `TypeError`.
+Because those names are methods, a parameter path that ends in one is written
+`Param("x")["at"]`. When a value is assigned, each largest step-stage subtree is saved by the
+solve and the rest is evaluated after it; a parameter-only expression is stored as it is and
+comes back in `Result.arrays`.
+
 ### 3. `RateOps` subclass + `register_rate_eval` — for reuse
 
 The package-author path, documented in

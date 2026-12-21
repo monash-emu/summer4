@@ -29,7 +29,6 @@ from summer4 import (
     defer,
     eval_closed,
 )
-from summer4.results.outputset import OutputExpr
 
 KERNEL_WEEKS = 26
 GAMMA_SHAPE = 4.0
@@ -246,7 +245,7 @@ def test_array_return_without_an_output_argument_is_an_array_output() -> None:
 
     outputs = OutputSet()
     outputs["inc"] = Compartments()
-    outputs["flat"] = defer(constant_array)(OutputExpr(kind="param", param=Param("scale")))
+    outputs["flat"] = defer(constant_array)(Param("scale"))
     named = outputs.evaluate(_series_result("inc", _incidence(5)), {"scale": 2.0})
     assert "flat" in named.arrays
     np.testing.assert_allclose(np.asarray(named["flat"]), [2.0, 2.0, 2.0])
@@ -260,7 +259,11 @@ def test_all_parameter_defer_still_builds_a_rate_node() -> None:
     assert float(eval_closed(node, {"a": 2.0, "b": 3.0})) == pytest.approx(6.0)
 
 
-def test_direct_defer_node_still_rejects_an_output() -> None:
+def test_direct_defer_node_takes_an_output_as_a_post_stage_argument() -> None:
+    # Changed in step 38: outputs.ref(...) is a rate node, so Defer holds it as is; the node's
+    # stage is "post", which a flow rate rejects at compile (step 36's message).
+    from summer4.flows.stages import rate_stage
+
     outputs = OutputSet()
-    with pytest.raises(TypeError, match="as a flow rate"):
-        Defer(lambda value: value, outputs.ref("inc"))
+    node = Defer(lambda value: value, outputs.ref("inc"))
+    assert rate_stage(node) == "post"

@@ -16,21 +16,24 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 
 from summer4.flows.rates import (
     BinOp,
     Defer,
+    GaussianPulse,
+    Interp,
     Item,
+    Lookup,
     Params,
     RateOps,
+    TableInterp,
     UnaryOp,
     _field_paths,
     _rate_bytes,
     _selector_bytes,
-    as_rate,
     rate_children,
 )
 from summer4.jax.propertydata import PropertyData
@@ -46,6 +49,9 @@ from summer4.results.plan import (
 )
 from summer4.results.result import Result
 from summer4.selectors import Selector, SelectorOps
+
+if TYPE_CHECKING:
+    from summer4.flows.stages import Stage
 
 OUTPUT_CALLS = frozenset(
     {
@@ -81,7 +87,8 @@ def apply_deferred(fn: Callable[..., Any], args: list[Any], kwargs: dict[str, An
     An :class:`Output` is returned as is. Any other value must be an array shaped
     like the first :class:`Output` argument; it is wrapped with that argument's
     times and dims. With no :class:`Output` argument (only arrays from
-    :meth:`OutputExpr.array`, numbers and parameters) the value is returned as is.
+    :meth:`~summer4.results.output.Output.array`, numbers and parameters) the value is
+    returned as is.
     """
     import jax.numpy as jnp
 
@@ -161,12 +168,13 @@ class OutputRef(RateOps):
         return b"oref" + self.name.encode()
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class PostOp(RateOps):
     """An :class:`~summer4.results.output.Output` method applied to ``arg``.
 
     ``method`` is one of :data:`POST_METHODS`. ``args`` and ``kwargs`` are the
     call's arguments; every :class:`RateOps` among them is evaluated first.
+    Equality is identity (``args`` may hold an array), as for :class:`PostValue`.
     """
 
     method: str
@@ -221,17 +229,17 @@ class PostValue(RateOps):
 
 
 def as_post(value: object) -> RateOps:
-    """Coerce ``value`` into a post-stage-capable :class:`RateOps` expression."""
+    """Coerce ``value`` into a post-stage-capable :class:`RateOps` expression.
+
+    A :class:`RateOps` is returned as is and a save spec becomes :class:`Saved`.
+    Any plain number or array (including JAX arrays and tracers) is wrapped in
+    :class:`PostValue`, so it reaches the evaluation with its type and dtype
+    exactly as written.
+    """
     if isinstance(value, RateOps):
         return value
     if isinstance(value, _SAVE_SPECS):
         return Saved(value)
-    if isinstance(value, (bool, int, np.bool_, np.integer)):
-        return PostValue(value)
-    try:
-        return as_rate(value)
-    except TypeError:
-        pass
     if _is_numeric(value):
         return PostValue(value)
     raise TypeError(
@@ -246,6 +254,29 @@ def _reads_params(expr: RateOps) -> bool:
     return any(_reads_params(child) for child in rate_children(expr))
 
 
+def node_stage(node: RateOps, cache: dict[int, Stage]) -> Stage:
+    """The stage of ``node``, with ``cache`` (by identity) so each node is classified once.
+
+    Same answer as :func:`~summer4.flows.stages.rate_stage`, which re-walks the
+    subtree at every call. Keep ``cache`` only while the nodes it names are alive.
+    """
+    from summer4.flows.stages import join_stages, rate_stage
+
+    cached = cache.get(id(node))
+    if cached is not None:
+        return cached
+    if isinstance(node, (Saved, OutputRef, PostOp, PostValue)):
+        found: Stage = "post"
+    elif isinstance(
+        node, (BinOp, UnaryOp, Interp, GaussianPulse, TableInterp, Lookup, Item, Defer)
+    ):
+        found = join_stages(*(node_stage(child, cache) for child in rate_children(node)))
+    else:
+        found = rate_stage(node)
+    cache[id(node)] = found
+    return found
+
+
 def eval_post(
     expr: RateOps,
     *,
@@ -254,17 +285,21 @@ def eval_post(
     key_for: Callable[[Quantity], str],
     computed: Mapping[str, Any],
     memo: dict[int, tuple[RateOps, Any]],
+    stages: dict[int, Stage] | None = None,
 ) -> Any:
     """Evaluate a post-stage expression against a solved ``result``.
 
     ``key_for`` maps a save spec to its key in ``result``; ``computed`` holds the
     values of the named outputs an :class:`OutputRef` may read. ``memo`` keeps
     this call's value of every interior node by identity, so a node object used
-    twice runs once; pass one fresh dict per evaluation.
+    twice runs once; pass one fresh dict per evaluation. ``stages`` caches each
+    node's stage by identity for this call (a fresh dict when omitted), so the
+    stage of a deep tree is computed once per node, not once per ancestor.
     """
     from summer4.flows.algebra import apply_binary, apply_unary
     from summer4.flows.compiled import eval_closed
-    from summer4.flows.stages import rate_stage
+
+    stage_cache: dict[int, Stage] = {} if stages is None else stages
 
     def walk(node: RateOps) -> Any:
         if isinstance(node, Saved):
@@ -283,7 +318,7 @@ def eval_post(
                 raise KeyError(f"Output {node.name!r} is not evaluated yet.") from None
         if isinstance(node, PostValue):
             return node.value
-        stage = rate_stage(node)
+        stage = node_stage(node, stage_cache)
         if stage == "run":
             if params is None and _reads_params(node):
                 raise ValueError(

@@ -125,6 +125,30 @@ def rate_stage(expr: RateOps) -> Stage:
     return "step"
 
 
+def contains_post(expr: RateOps) -> bool:
+    """True when any node in ``expr``'s tree is post-stage, including under fixed-stage nodes.
+
+    :func:`rate_stage` trusts a node's own ``__rate_stage__`` hook, so a node that
+    reports ``"step"`` or ``"run"`` whatever its children are (``ForceOfInfection``,
+    ``ReduceWeights``) hides a post-solve node below it. This walks every
+    :func:`rate_children` edge once (by identity) and checks each node's hook.
+    """
+    seen: set[int] = set()
+    keep_alive: list[RateOps] = []
+    pending: list[RateOps] = [expr]
+    while pending:
+        node = pending.pop()
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
+        keep_alive.append(node)
+        hook = getattr(node, "__rate_stage__", None)
+        if callable(hook) and hook() == "post":
+            return True
+        pending.extend(rate_children(node))
+    return False
+
+
 def _is_leaf(expr: RateOps) -> bool:
     return isinstance(expr, (Const, ArrayConst, FieldRef, Params))
 

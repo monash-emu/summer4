@@ -316,7 +316,7 @@ core on import, and parallel MCMC chains when the devices allow.
 | 35 | L | CP5 | `fix/rate-children-fold` | `plans/unified-lazy-idiom.plan.md` | Step 35 | done | CX29 |
 | 36 | M | CP6 | `feat/stage-lattice` | `plans/phase-m-revised.plan.md` | Step 36 | done | — |
 | 37 | M | CP6 | `feat/post-stage-nodes` | `plans/phase-m-revised.plan.md` | Step 37 | done | — |
-| 38 | M | CP6 | `feat/outputset-on-rate-nodes` | `plans/phase-m-revised.plan.md` | Step 38 | planned | CX30 |
+| 38 | M | CP6 | `feat/outputset-on-rate-nodes` | `plans/phase-m-revised.plan.md` | Step 38 | done | CX30 |
 | 39 | M | CP6 | `feat/shared-nodes-and-fields` | `plans/unified-lazy-idiom.plan.md` | Step 39 | done | — |
 | 40 | M | CP6 | `feat/save-expressions` | `plans/save-expressions.plan.md` | Part C | done | CX32 |
 | 41 | M | CP6 | `feat/save-expressions` | `plans/save-expressions.plan.md` | Parts A, B | done | CX31 |
@@ -2854,6 +2854,9 @@ Set step 37 `done`, step 38 `next`.
 
 ## Step 38 — `feat/outputset-on-rate-nodes`
 
+**Landed:** feat/outputset-on-rate-nodes, PR #98 (into `integrate/phase-m`), 2026-12-21.
+**Worker:** Claude sonnet; checker opus; attempts 2 (sonnet).
+
 ### Summary
 
 `OutputSet` stores `RateOps` and evaluates with `eval_post`; `OutputExpr` and `_coerce` are
@@ -4028,6 +4031,35 @@ The spellings one idiom implies start working: post-ops on any time-dependent ex
 (`2 * FlowMass("inf")`), lazy `between` / `reduce_by` / `resample`, and a `defer` that returns
 several outputs through `field_refs`. It also writes the `futureplans/` notes for what stays out. It lands on
 `feat/post-solve-vocabulary` and finishes what step 39 left.
+
+### What the previous worker left you
+
+Step 38 landed (PR #98): `OutputExpr` is gone; `OutputSet` stores `RateOps` and evaluates with
+`eval_post`. What you build on, and what differs from the plan's step 38 text:
+
+- `as_post` (`results/expr.py`) turns every plain value into a `PostValue` as written (no
+  `as_rate`). `PostOp` has identity equality (`eq=False`); compare two with `_rate_bytes`.
+- `_post_operands` (`flows/rates.py`) is the one coercion rule, used by the operators
+  (`_arith`), `_unary`, `_binary`, `clip`, the `defer` wrapper and `algebra._apply_mode`. It
+  treats a save spec operand as post-stage already; what is missing for this step is the
+  dunders and NumPy protocol **on the save-spec classes themselves** (`results/plan.py`).
+- The post-op methods on `RateOps` raise `TypeError` unless the receiver is post-stage. This
+  step relaxes that for step-stage receivers (lift on assignment does the rest:
+  `OutputSet._lift` already lifts a step-stage `PostOp.arg`, because a `PostOp` over a step
+  receiver has stage post and its `arg` is a step subtree).
+- `node_stage(node, cache)` in `expr.py` is the identity-memoised stage; `contains_post` in
+  `flows/stages.py` finds a post node anywhere in a tree, including under fixed-stage nodes
+  (`ForceOfInfection`, `ReduceWeights`). Compile, `eval_closed` and the initial-population
+  validators use it.
+- `Defer` stores keyword arguments sorted by name, so save keys (`name`, `name__2`) for two
+  step-stage keyword arguments follow that order.
+- `OutputSet._lifted` holds every node ever assigned (it is what makes the identity memo
+  safe). Fine for a set built once; do not rebuild sets in a hot loop.
+- Plain `rate_stage` and `_rate_bytes` are unmemoised and exponential on a heavily shared DAG
+  (`y = y + y` forty times). Building is not, any more. Not this step's job.
+
+Everything runs on the laptop: `/Users/s/dev/EMU/worktrees/laptop-run.sh <worktree> <pixi task>`.
+`pixi run test` takes about 13 minutes there (1319 tests); `test-notebooks` about 8.
 
 ### Worker
 

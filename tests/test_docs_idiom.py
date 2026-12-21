@@ -27,6 +27,7 @@ FORBIDDEN = [
     "sum_over",
     ".total(",
     ".cumulative(",
+    "OutputExpr",
 ]
 # ``kind=`` followed by a lambda, or by a bare lowercase identifier. Strings
 # (quote), ``FOIKind.X`` (capitalised) and other non-identifier starts pass.
