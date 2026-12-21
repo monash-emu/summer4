@@ -331,7 +331,7 @@ core on import, and parallel MCMC chains when the devices allow.
 | 50 | K | CP9 | `feat/multi-model` | `plans/multi-model-helpers.plan.md` | all | done | CX46 CX47 CX48 |
 | 51 | K | CP10 | `feat/output-requests` | `plans/output-requests.plan.md` | all | done | CX49 CX50 |
 | 52 | K | CP11 | `feat/kiribati-gaps` | `plans/kiribati-gaps.plan.md` | all | done | CX51 CX52 CX53 CX54 CX55 CX56 CX58 |
-| 53 | M | CP6 | `feat/post-solve-vocabulary` | `plans/phase-m-revised.plan.md` | Step 53 | planned | — |
+| 53 | M | CP6 | `feat/post-solve-vocabulary` | `plans/phase-m-revised.plan.md` | Step 53 | done | — |
 | 54 | M | CP6 | `feat/posterior-runs-non-series` | `plans/phase-m-revised.plan.md` | Step 54 | planned | — |
 <!-- /roadmap:steps -->
 
@@ -4024,6 +4024,9 @@ Set step 52 `done`; step 28 `next` stays current.
 
 ## Step 53 — `feat/post-solve-vocabulary`
 
+**Landed:** feat/post-solve-vocabulary, PR #99 (into `integrate/phase-m`), 2026-12-21.
+**Worker:** Claude sonnet; checker opus; attempts 2 (sonnet).
+
 ### Summary
 
 The spellings one idiom implies start working: post-ops on any time-dependent expression
@@ -4120,6 +4123,25 @@ Set step 53 `done`, step 54 `next`.
 output such as R0, allowed from step 38). `PosteriorRuns` gains an `arrays` store beside the series
 block, which is unchanged. It lands on `feat/posterior-runs-non-series` and closes
 `futureplans/posterior-runs-non-series-outputs.md`.
+
+### What the previous worker left you
+
+Step 53 landed (PR #99). What matters for this step:
+
+- `OutputSet.evaluate` returns series and time-free `Output`s in `Result.outputs` and
+  array-valued outputs (`.array()`, `.scalar()`, a parameter-only output such as
+  `outputs["r0"] = Param("b") / Param("g")`) in `Result.arrays`. A parameter-only output needs
+  `params`; with `params=None` it raises "was given params=None".
+- An output that evaluates to a tuple, NamedTuple or mapping (a `defer`red bundle) raises
+  `TypeError` if it is returned, and is fine as a `keep=False` intermediate read by field.
+  `posterior_runs` records `outputs.kept()`, so it never asks for a hidden bundle.
+- `between(np.int64(1), 3)` builds but cannot evaluate: `TimeAxis._to_model`
+  (`src/summer4/time.py`) accepts `int`, `float` and `np.floating` only. Not this step's job;
+  mention it in your handoff if you touch time handling.
+
+Everything runs on the laptop: `/Users/s/dev/EMU/worktrees/laptop-run.sh <worktree> <pixi task>`.
+`pixi run test` takes about 13 minutes there (1352 tests). Pass pytest paths explicitly: a
+bare `pytest -q` through the helper runs the whole suite.
 
 ### Worker
 
