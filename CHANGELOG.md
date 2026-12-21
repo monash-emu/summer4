@@ -11,6 +11,17 @@ Narrative release notes for the documentation site live in
 
 ## [Unreleased]
 
+### Fixed
+
+- `PropertyData.keep(sel)` now replaces every compartment where `sel` is not
+  true. It was implemented as `where(~sel)`, and because selectors are
+  three-valued, compartments where `sel`'s property is absent matched neither
+  side and were kept. On a ragged map this over-counted `Reduce(where=sel)`
+  and the `infectious=` and `denominator=` pools of `ForceOfInfection`; for
+  example `Reduce(group_by=..., where=programme["active"])` also summed every
+  compartment with no `programme` axis. Rectangular maps were unaffected
+  (`fix/keep-absent-rows`).
+
 ## [0.3.0a6] — 2026-11-27
 
 Tag: [`v0.3.0a6`](https://github.com/monash-emu/summer4/releases/tag/v0.3.0a6)
