@@ -33,6 +33,7 @@ from summer4.flows.rates import (
     Interp,
     Item,
     Lookup,
+    Multiply,
     Overwrite,
     Params,
     RateOps,
@@ -47,7 +48,7 @@ from summer4.flows.rates import (
     _lookup_path,
     _rate_bytes,
 )
-from summer4.flows.stages import HoistTable, Prepared, PrepareFn, box_float_leaves
+from summer4.flows.stages import HoistTable, Prepared, PrepareFn, box_float_leaves, rate_stage
 from summer4.flows.types import FlowLike
 from summer4.properties import Property
 from summer4.propertymap import PropertyMap
@@ -479,6 +480,27 @@ def _eval_rate_node(
             raise TypeError(f"Unsupported rate expression {type(expr).__name__}.")
 
 
+def _reject_post_roots(flow: FlowEdges) -> None:
+    """Raise if a rate, adjustment value or split proportion of ``flow`` is post-stage.
+
+    Post-solve outputs exist only after the solve, so no flow can read one.
+    """
+    roots: list[RateOps] = [flow.rate]
+    for adj in flow.adjust:
+        if isinstance(adj, (Multiply, Overwrite)):
+            roots.append(adj.value)
+        elif isinstance(adj, Transform):
+            roots.extend(adj.args)
+    roots.extend(split_roots(flow))
+    for root in roots:
+        if rate_stage(root) == "post":
+            raise ValueError(
+                f"Flow {flow.name}: a rate cannot read a post-solve output. "
+                "Outputs exist only after the solve; "
+                "assign this expression to an OutputSet instead."
+            )
+
+
 def eval_closed(expr: RateOps, derived: object) -> Any:
     """Evaluate a parameter-only rate expression against ``derived``.
 
@@ -489,11 +511,16 @@ def eval_closed(expr: RateOps, derived: object) -> Any:
     ``ValueError`` — it has to run inside the vector field, where those inputs
     exist. ``Output`` arithmetic then takes the array this returns.
     """
-    from summer4.flows.stages import rate_stage
-
     if not isinstance(expr, RateOps):
         raise TypeError(f"eval_closed expects a rate expression, got {type(expr).__name__}.")
-    if rate_stage(expr) != "run":
+    stage = rate_stage(expr)
+    if stage == "post":
+        raise ValueError(
+            "eval_closed only evaluates parameter-only expressions "
+            "(constants and parameters, including exp, log, tanh and pow of them). "
+            "This expression depends on a post-solve output, which exists only after the solve."
+        )
+    if stage != "run":
         raise ValueError(
             "eval_closed only evaluates parameter-only expressions "
             "(constants and parameters, including exp, log, tanh and pow of them). "
@@ -1672,6 +1699,8 @@ class FlowModel:
         actualized = topo_sort(
             [actualize(flow, self.pmap, strict_pairing=strict_pairing) for flow in self.flows]
         )
+        for flow in actualized:
+            _reject_post_roots(flow)
         flows = {flow.name: flow for flow in actualized}
         if fuse_reductions:
             from summer4.flows.fuse_reduce import fuse_flows

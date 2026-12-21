@@ -314,7 +314,7 @@ core on import, and parallel MCMC chains when the devices allow.
 | 33 | L | CP5 | `feat/output-defer` | `plans/unified-lazy-idiom.plan.md` | Step 33 | done | CX28 |
 | 34 | L | CP5 | `feat/named-callables` | `plans/unified-lazy-idiom.plan.md` | Step 34 | done | CX7 |
 | 35 | L | CP5 | `fix/rate-children-fold` | `plans/unified-lazy-idiom.plan.md` | Step 35 | done | CX29 |
-| 36 | M | CP6 | `feat/stage-lattice` | `plans/phase-m-revised.plan.md` | Step 36 | planned | — |
+| 36 | M | CP6 | `feat/stage-lattice` | `plans/phase-m-revised.plan.md` | Step 36 | done | — |
 | 37 | M | CP6 | `feat/post-stage-nodes` | `plans/phase-m-revised.plan.md` | Step 37 | planned | — |
 | 38 | M | CP6 | `feat/outputset-on-rate-nodes` | `plans/phase-m-revised.plan.md` | Step 38 | planned | CX30 |
 | 39 | M | CP6 | `feat/shared-nodes-and-fields` | `plans/unified-lazy-idiom.plan.md` | Step 39 | done | — |
@@ -2717,6 +2717,9 @@ and the worker-tier tally for steps 31–35.
 
 ## Step 36 — `feat/stage-lattice`
 
+**Landed:** feat/stage-lattice, PR #96 (into `integrate/phase-m`), 2026-12-21.
+**Worker:** Claude haiku; checker sonnet; attempts 1 (haiku).
+
 ### Summary
 
 Stages become an ordered lattice `run < step < post` with one `join_stages` helper. A `"post"`
@@ -2783,6 +2786,19 @@ Post-solve quantities become `RateOps` nodes in a new `results/expr.py`: `Saved`
 `PostOp` and `PostValue`, with an evaluator `eval_post` that gives the values
 `OutputSet.evaluate` gives today, and a per-call memo. `OutputSet` is not switched yet. It lands
 on `feat/post-stage-nodes`.
+
+### What the previous worker left you
+
+- Step 36 landed as planned (PR #96). `join_stages` is exported from `summer4.flows`;
+  `_reject_post_roots` in `compiled.py` runs for every flow straight after `topo_sort`.
+- `OutputSet`'s `_coerce` (`results/outputset.py`) tests `rate_stage(value) == "step"`, so a
+  post-stage `RateOps` would fall into its `kind="param"` branch. Nothing builds one through
+  `_coerce` in this step (your nodes are evaluated by `eval_post`, not stored in an
+  `OutputSet`); step 38 deletes `_coerce`. Do not route post nodes through it.
+- No test covers a post-stage split proportion being rejected at `compile`; add one to
+  `tests/test_stage_lattice.py` if you touch that file (the code path exists).
+- Everything runs on the laptop: `/Users/s/dev/EMU/worktrees/laptop-run.sh <worktree> <pixi task>`.
+  `pixi run test` takes about 14 minutes there.
 
 ### Worker
 

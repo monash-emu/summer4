@@ -34,7 +34,19 @@ from summer4.flows.rates import (
 )
 
 PrepareFn = Callable[[Any], Any]
-Stage = Literal["run", "step"]
+Stage = Literal["run", "step", "post"]
+
+# Stages form an ordered lattice: run < step < post.
+_STAGE_ORDER: dict[Stage, int] = {"run": 0, "step": 1, "post": 2}
+
+
+def join_stages(*stages: Stage) -> Stage:
+    """Return the largest of ``stages`` in the order ``run < step < post``; ``"run"`` if none."""
+    result: Stage = "run"
+    for stage in stages:
+        if _STAGE_ORDER[stage] > _STAGE_ORDER[result]:
+            result = stage
+    return result
 
 
 def box_float_leaves(params: Any) -> Any:
@@ -101,15 +113,14 @@ def rate_stage(expr: RateOps) -> Stage:
     if isinstance(expr, (Time, FlowRef, Reduce, Capture, StateArray)):
         return "step"
     if isinstance(expr, (BinOp, UnaryOp, Interp, GaussianPulse, TableInterp, Lookup, Item)):
-        # A TableInterp's knot arrays are constants, so its stage is its argument's.
-        if any(rate_stage(c) == "step" for c in rate_children(expr)):
-            return "step"
-        return "run"
+        # The largest stage of its children. A TableInterp's knot arrays are
+        # constants, so its stage is its argument's.
+        return join_stages(*(rate_stage(c) for c in rate_children(expr)))
     stage_fn = getattr(expr, "__rate_stage__", None)
     if callable(stage_fn):
         result = stage_fn()
-        if result not in ("run", "step"):
-            raise TypeError(f"__rate_stage__ must return 'run' or 'step', got {result!r}.")
+        if result not in _STAGE_ORDER:
+            raise TypeError(f"__rate_stage__ must return 'run', 'step' or 'post', got {result!r}.")
         return result  # type: ignore[no-any-return]
     return "step"
 
