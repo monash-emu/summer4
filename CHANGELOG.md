@@ -11,6 +11,14 @@ Narrative release notes for the documentation site live in
 
 ## [Unreleased]
 
+### Added
+
+- `posterior_runs` keeps outputs that are not one time series (roadmap step 54): a time-free output
+  (`ref.integrate()`, `ref.at(t)`) or an array-valued one (`ref.array()`, `ref.scalar()`, a
+  parameter-only output such as R0) is returned in `PosteriorRuns.arrays` (`(draw, ...)` per
+  scenario and name, listed in `array_names`) and read by `samples`. The series block is
+  unchanged, and `array_quantiles(q=)` summarises scalar array outputs.
+
 ### Changed
 
 - `OutputSet` stores and evaluates one expression type, `RateOps`, with the post-solve
@@ -29,6 +37,10 @@ Narrative release notes for the documentation site live in
   with `Param("x")["between"]`.
 - `Defer` accepts post-stage arguments (such as `outputs.ref(...)`); `defer(f)(...)` passes
   numbers, `int`, `bool` and arrays to `f` as written.
+- `posterior_runs` no longer records an `OutputSet` output that is time-free (for example
+  `ref.integrate()`) as a one-point series. Such outputs are in `PosteriorRuns.arrays`, so
+  `output_names` is empty and `quantiles()` has no columns for them; read them with `samples()`
+  or `array_quantiles()`.
 
 ### Added
 
