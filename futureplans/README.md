@@ -20,16 +20,34 @@ note into `plans/<slug>.plan.md` when it becomes scheduled work.
 
 ## Notes
 
-- [`mcmc-chunk-recompile.md`](mcmc-chunk-recompile.md) — every `sample_until`
-  chunk pays a full XLA compile inside numpyro's `MCMC.run`.
+- [`multi-model-stacked-and-declarative.md`](multi-model-stacked-and-declarative.md) —
+  vmapped members of one structure, and declarative hierarchical priors (after step 50).
+- [`hierarchical-centring-diagnostics.md`](hierarchical-centring-diagnostics.md) —
+  centred vs non-centred hierarchies (the funnel) and automated checks for it.
+- [`mcmc-chunk-recompile.md`](mcmc-chunk-recompile.md) — **resolved**: `sample_until`
+  maps chains through a cached `pmap` / `jit(vmap)`, so later chunks do not recompile.
 
 - [`state-ledgers-flow-integral.md`](state-ledgers-flow-integral.md) — opt-in
   exact flow accumulation via `State.ledgers` (post-hoc trapezoid is not the
-  solver's own integral).
+  solver's own integral); Kiribati screening evidence (`CX57`).
+- [`bayesian-model-forward-mode.md`](bayesian-model-forward-mode.md) — a forward-mode
+  `BayesianModel` for `Diffrax(adjoint=ForwardMode())` solves (Kiribati W6, `CX59`).
+- [`optimize-start-mapping.md`](optimize-start-mapping.md) — map `wf.optimize` starts other
+  than by `vmap` (Kiribati W7, `CX60`).
+- [`mcmc-run-save-load-tail-ess.md`](mcmc-run-save-load-tail-ess.md) — `MCMCRun.save` / `load`
+  and tail ESS in `StopRule` (Kiribati W8, `CX61`).
+- [`bayesian-model-coordinate-map.md`](bayesian-model-coordinate-map.md) — a joint coordinate
+  map on `BayesianModel` (Kiribati W9 and W11, `CX62`).
+- [`sa-multichain-init.md`](sa-multichain-init.md) — `bm.sample("sa", num_chains>1)`
+  fails in numpyro's vectorised SA init.
+- [`per-model-dtype.md`](per-model-dtype.md) — the number width is process-wide
+  (`jax_enable_x64`); a per-model `compile(dtype=)` and a separate likelihood width.
 - [`trace-plot-backend-coupling.md`](trace-plot-backend-coupling.md) —
   `Output.plot` hardcodes matplotlib and forwards backend-specific kwargs.
 - [`foi-unstratified-dummy-pop.md`](foi-unstratified-dummy-pop.md) —
-  unstratified FOI still needs a singleton `pop` property + `[[1.0]]` matrix.
+  **resolved**: `ForceOfInfection(group_by=None)` is the whole population.
+- [`foi-dummy-pop-docs-migration.md`](foi-dummy-pop-docs-migration.md) —
+  published pages still teach the dummy `pop` property.
 - [`foi-multi-property-mixing.md`](foi-multi-property-mixing.md) —
   `ForceOfInfection.group_by` is one property; multi-axis mixing is homogeneous
   after further `stratify`.
@@ -42,6 +60,10 @@ note into `plans/<slug>.plan.md` when it becomes scheduled work.
   `(age × state × …)` (not first-class multi-axis `PropertyData`).
 - [`derived-fn-blocks-hoisting.md`](derived-fn-blocks-hoisting.md) — R3: a
   `derived_fn` makes every `FieldRef` step-stage and disables param hoisting.
+  Scheduled: roadmap steps 39 and 41 (`plans/unified-lazy-idiom.plan.md`).
+- [`rates-maximum-ndarray-inconsistency.md`](rates-maximum-ndarray-inconsistency.md)
+  — `rates.maximum(rate, ndarray)` raises while `np.maximum(rate, ndarray)`
+  builds a node.
 - [`mixing-matrix-per-call-normalisation.md`](mixing-matrix-per-call-normalisation.md)
   — `MixingMatrix.resolved_matrix` re-normalises FieldRef matrices every step.
 - [`adjustment-expanding-arrays.md`](adjustment-expanding-arrays.md) — evaluate
@@ -54,3 +76,13 @@ note into `plans/<slug>.plan.md` when it becomes scheduled work.
   fused compartment scatters: src-gather fusion tried and reverted (AD
   slice→pad); remaining rate-alignment / FOI gathers; mul bucket is not a
   missing matmul.
+- [`nuts-gate-test-flaky.md`](nuts-gate-test-flaky.md) — the step-47 gate test
+  `test_gate_recommended_run_converges_on_every_element` flakes across CI runners.
+- [`guide-on-ramp-sharp-edges.md`](guide-on-ramp-sharp-edges.md) — fifteen
+  places (the Euler default is done) a modeller trips writing the new guide (no rate-as-output, two-call outputs, `side=`,
+  hidden `Data`/`timevarying`, `Poisson` mean default, …).
+- [`euler-backend-slow.md`](euler-backend-slow.md) — on the mini, Euler at the documented `dt` is
+  20–30x slower per run than adaptive Tsit5; profile `euler_backend.py`. Also: should the tuning
+  pilots keep `chain_method="vectorized"`?
+- [`parallel-chains-diffrax-grad.md`](parallel-chains-diffrax-grad.md) — `chain_method="parallel"`
+  fails with gradients through adaptive diffrax on JAX >= 0.11, so `"auto"` stays vectorized (`CX45`).

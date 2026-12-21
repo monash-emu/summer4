@@ -200,12 +200,12 @@ def test_update_flow_replace_all_kinds() -> None:
         assert replaced.name == flow.name
 
 
-def test_flowref_sum_over_survives_stratify() -> None:
+def test_flowref_sum_by_survives_stratify() -> None:
     state, pmap = _sir()
     age = Property("age", ("young", "old"))
     model = FlowModel(pmap)
     death = model.add_flow(ExitFlow("death", Everything(), 0.1))
-    model.add_flow(EntryFlow("birth", state["S"], death.sum()))
+    model.add_flow(EntryFlow("birth", state["S"], death.sum_by()))
     model.stratify(age)
     cm = model.compile()
     y = np.ones(cm.pmap.size)

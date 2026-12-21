@@ -18,6 +18,7 @@ import jax.numpy as jnp
 import numpy as np
 from jax import random
 
+from summer4.epi.calibration.posterior import Posterior
 from summer4.epi.calibration.workflow.candidates import (
     Candidates,
     StageRecord,
@@ -107,6 +108,10 @@ class Optax:
     :class:`AutoTune` can probe learning rates. A user-supplied
     ``GradientTransformation`` is used as-is; the LR probe then runs only if
     its state exposes ``hyperparams['learning_rate']``.
+
+    Each step passes ``value=``, ``grad=`` and ``value_fn=`` (the potential) to
+    ``update``, so a transform with a line search, such as ``optax.lbfgs()``,
+    runs as is: ``Optax(optax.lbfgs())``.
     """
 
     optimizer: Any | None = None
@@ -157,8 +162,11 @@ class _OptaxMethod:
     def step(self, state: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any], Any]:
         z = state["z"]
         loss, grads = jax.value_and_grad(self.potential_fn)(z)
-        # reduce_on_plateau expects value=; plain adam ignores extra kwargs via ExtraArgs.
-        updates, opt_state = self.tx.update(grads, state["opt_state"], z, value=loss)
+        # reduce_on_plateau reads value=; optax.lbfgs's line search also reads grad=
+        # and value_fn=. Transforms that need none ignore them (GradientTransformationExtraArgs).
+        updates, opt_state = self.tx.update(
+            grads, state["opt_state"], z, value=loss, grad=grads, value_fn=self.potential_fn
+        )
         z_new = _require_optax().apply_updates(z, updates)
         improved = loss < state["best_loss"]
         best_z = jax.tree.map(lambda cur, best: jnp.where(improved, cur, best), z, state["best_z"])
@@ -397,7 +405,7 @@ class OptimizeRun:
 
     def __init__(
         self,
-        bm: Any,
+        post: Posterior,
         candidates: Candidates,
         *,
         method: OptimizeMethod | None = None,
@@ -416,7 +424,7 @@ class OptimizeRun:
                 f"method); got {type(method).__name__}."
             )
         start = time.perf_counter()
-        self.bm = bm
+        self.post = post
         self.method = method
         self.tuning = AutoTune() if tuning is None else tuning
         self.reserve = reserve
@@ -425,7 +433,7 @@ class OptimizeRun:
         self.batch_size = max(1, int(batch_size))
         self.sites = candidates.sites
         self._input_history = candidates.history
-        potential_fn = bm.potential_fn
+        potential_fn = post.potential_fn
         n = len(candidates)
 
         self._z_start = {k: jnp.asarray(candidates.z[k]) for k in self.sites}
@@ -590,10 +598,10 @@ class OptimizeRun:
 
     def _scored(self) -> Candidates:
         best_z = {k: np.asarray(self.states["best_z"][k]) for k in self.sites}
-        best_params = {k: np.asarray(v) for k, v in self.bm.constrain(best_z).items()}
+        best_params = {k: np.asarray(v) for k, v in self.post.constrain(best_z).items()}
         if self._score is None:
-            bm, batch = self.bm, self.batch_size
-            self._score = jax.jit(lambda z: jax.lax.map(bm.log_density, z, batch_size=batch))
+            post, batch = self.post, self.batch_size
+            self._score = jax.jit(lambda z: jax.lax.map(post.log_density, z, batch_size=batch))
         log_density = np.asarray(self._score({k: jnp.asarray(v) for k, v in best_z.items()}))
         return Candidates(
             sites=self.sites,
@@ -606,7 +614,7 @@ class OptimizeRun:
 
 
 def optimize(
-    bm: Any,
+    post: Posterior,
     candidates: Candidates,
     *,
     method: OptimizeMethod | None = None,
@@ -621,7 +629,7 @@ def optimize(
 
     Exactly equivalent to::
 
-        run = OptimizeRun(bm, candidates, method=method, tuning=tuning, reserve=reserve,
+        run = OptimizeRun(post, candidates, method=method, tuning=tuning, reserve=reserve,
                           chunk_steps=chunk_steps, seed=seed, batch_size=batch_size)
         return run.extend(max_steps)
 
@@ -635,7 +643,7 @@ def optimize(
     ``population × starts`` model solves.
     """
     run = OptimizeRun(
-        bm,
+        post,
         candidates,
         method=method,
         tuning=tuning,

@@ -1,5 +1,15 @@
-"""summer4 compartmental modelling."""
+"""summer4 compartmental modelling.
 
+Importing summer4 turns on JAX's 64-bit mode (``jax_enable_x64``), so models solve in float64,
+as in summer2. The flag is process-wide. To run in float32, set ``JAX_ENABLE_X64=0`` before
+starting Python, or call ``jax.config.update("jax_enable_x64", False)`` after importing summer4
+and before compiling a model.
+"""
+
+# First, so float64 is on before any summer4 module builds a JAX array.
+from summer4 import _precision  # noqa: F401  # isort: skip
+from summer4 import _devices  # noqa: F401  # isort: skip
+from summer4 import _cpu_runtime  # noqa: F401  # isort: skip
 from summer4.flows import (
     REMAINDER,
     BinOp,
@@ -15,14 +25,18 @@ from summer4.flows import (
     FlowRef,
     GroupedRate,
     InitialPopulation,
+    Item,
     Lookup,
     Multiply,
+    Named,
     Overwrite,
     Param,
+    Params,
     Prepared,
     Reduce,
     SaveContext,
     Split,
+    StateArray,
     TableInterp,
     Time,
     TraitChain,
@@ -35,15 +49,16 @@ from summer4.flows import (
     as_rate,
     clip,
     defer,
-    derived_refs,
     euler,
     eval_closed,
     exp,
+    field_refs,
     floor,
     identity_join,
     log,
     maximum,
     minimum,
+    named,
     selector_properties,
     selector_values,
     sqrt,
@@ -55,19 +70,19 @@ from summer4.propertymap import Groups, PropertyMap, Stratification
 from summer4.results import (
     EVERYTHING,
     Compartments,
-    ComputedValue,
     FlowMass,
     GroupedOutput,
     Output,
     OutputSet,
     Result,
-    SaveFn,
+    SavedExpr,
     SavePlan,
     SaveRequest,
     SolverInfo,
     Target,
     TargetSet,
 )
+from summer4.runtime import RuntimeInfo, runtime_info
 from summer4.selectors import (
     Absent,
     And,
@@ -96,7 +111,6 @@ __all__ = [
     "BinOp",
     "CompiledModel",
     "Compartments",
-    "ComputedValue",
     "Const",
     "Defer",
     "Dest",
@@ -116,8 +130,10 @@ __all__ = [
     "Groups",
     "InitialPopulation",
     "IsIn",
+    "Item",
     "Lookup",
     "Multiply",
+    "Named",
     "Nothing",
     "Not",
     "Or",
@@ -125,6 +141,7 @@ __all__ = [
     "OutputSet",
     "Overwrite",
     "Param",
+    "Params",
     "Prepared",
     "Present",
     "Property",
@@ -135,8 +152,9 @@ __all__ = [
     "ReduceHow",
     "Result",
     "RollingSpec",
+    "RuntimeInfo",
     "SaveContext",
-    "SaveFn",
+    "SavedExpr",
     "SavePlan",
     "SaveRequest",
     "Selector",
@@ -148,6 +166,7 @@ __all__ = [
     "TableInterp",
     "Target",
     "TargetSet",
+    "StateArray",
     "Time",
     "TimeAxis",
     "TimeAxisKind",
@@ -163,7 +182,7 @@ __all__ = [
     "as_rate",
     "clip",
     "defer",
-    "derived_refs",
+    "field_refs",
     "euler",
     "eval_closed",
     "exp",
@@ -172,6 +191,8 @@ __all__ = [
     "log",
     "maximum",
     "minimum",
+    "named",
+    "runtime_info",
     "selector_properties",
     "selector_values",
     "sqrt",

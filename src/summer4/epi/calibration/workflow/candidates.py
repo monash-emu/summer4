@@ -10,6 +10,8 @@ from typing import Any
 
 import numpy as np
 
+from summer4.epi.calibration.posterior import Posterior
+
 # Failed-solve sentinel from BayesianModel.numpyro_model; keep in sync.
 _OK_THRESHOLD = -1.0e29
 
@@ -21,6 +23,14 @@ class StageRecord:
     stage: str
     settings: Mapping[str, Any]
     seconds: float
+
+
+def _archive_paths(path: str | Path) -> tuple[Path, Path]:
+    """The ``.npz`` file :meth:`Candidates.save` writes for ``path``, and its JSON sidecar."""
+    path = Path(path)
+    if path.suffix != ".npz":
+        path = path.with_name(path.name + ".npz")
+    return path, path.with_name(path.name + ".json")
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,8 +150,13 @@ class Candidates:
         return pd.DataFrame(data)
 
     def save(self, path: str | Path) -> None:
-        """Write ``.npz`` arrays plus a JSON sidecar for sites and history."""
-        path = Path(path)
+        """Write ``.npz`` arrays plus a JSON sidecar for sites and history.
+
+        The arrays go to ``path`` if it ends in ``.npz``, otherwise to ``path`` with ``.npz``
+        added (as :func:`numpy.savez_compressed` does). The sidecar is that file's name plus
+        ``.json``: ``save("cands")`` writes ``cands.npz`` and ``cands.npz.json``.
+        """
+        path, meta_path = _archive_paths(path)
         arrays: dict[str, Any] = {}
         for name in self.sites:
             arrays[f"z/{name}"] = np.asarray(self.z[name])
@@ -160,16 +175,22 @@ class Candidates:
             "has_log_density": self.log_density is not None,
             "has_ok": self.ok is not None,
         }
-        path.with_suffix(path.suffix + ".json").write_text(
+        meta_path.write_text(
             json.dumps(meta, indent=2, sort_keys=True) + "\n",
             encoding="utf-8",
         )
 
     @classmethod
     def load(cls, path: str | Path) -> Candidates:
-        """Reload a batch written by :meth:`save`."""
-        path = Path(path)
-        meta_path = path.with_suffix(path.suffix + ".json")
+        """Reload a batch written by :meth:`save`.
+
+        ``path`` may be the name given to :meth:`save` or the ``.npz`` file it wrote. Batches
+        that older versions saved under a name without ``.npz`` (sidecar ``cands.json`` next to
+        ``cands.npz``) also load.
+        """
+        path, meta_path = _archive_paths(path)
+        if not meta_path.exists() and path.with_suffix(".json").exists():
+            meta_path = path.with_suffix(".json")
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
         sites = tuple(meta["sites"])
         with np.load(path) as data:
@@ -188,9 +209,9 @@ class Candidates:
         return cls(sites=sites, z=z, params=params, log_density=ld, ok=ok, history=history)
 
     @classmethod
-    def from_params(cls, bm: Any, params: Mapping[str, Any]) -> Candidates:
+    def from_params(cls, post: Posterior, params: Mapping[str, Any]) -> Candidates:
         """Build unevaluated candidates from constrained site arrays (leading axis ``n``)."""
-        sites = tuple(bm.prior_names())
+        sites = tuple(post.prior_names())
         param_dict = {name: np.asarray(params[name]) for name in sites}
         n = int(np.asarray(param_dict[sites[0]]).shape[0])
         for name in sites:
@@ -199,13 +220,13 @@ class Candidates:
                 raise ValueError(
                     f"from_params length mismatch for {name!r}: {arr.shape[0]} vs {n}."
                 )
-        z = {k: np.asarray(v) for k, v in bm.unconstrain(param_dict).items()}
+        z = {k: np.asarray(v) for k, v in post.unconstrain(param_dict).items()}
         return cls(sites=sites, z=z, params=param_dict)
 
     @classmethod
-    def from_z(cls, bm: Any, z: Mapping[str, Any]) -> Candidates:
+    def from_z(cls, post: Posterior, z: Mapping[str, Any]) -> Candidates:
         """Build unevaluated candidates from unconstrained site arrays (leading axis ``n``)."""
-        sites = tuple(bm.prior_names())
+        sites = tuple(post.prior_names())
         z_dict = {name: np.asarray(z[name]) for name in sites}
         n = int(z_dict[sites[0]].shape[0])
         for name in sites:
@@ -213,13 +234,13 @@ class Candidates:
                 raise ValueError(
                     f"from_z length mismatch for {name!r}: {z_dict[name].shape[0]} vs {n}."
                 )
-        params = {k: np.asarray(v) for k, v in bm.constrain(z_dict).items()}
+        params = {k: np.asarray(v) for k, v in post.constrain(z_dict).items()}
         return cls(sites=sites, z=z_dict, params=params)
 
     @classmethod
     def from_idata(
         cls,
-        bm: Any,
+        post: Posterior,
         idata: Any,
         *,
         n: int | None = None,
@@ -228,7 +249,7 @@ class Candidates:
     ) -> Candidates:
         """Draw constrained posterior points from an ``arviz.InferenceData``."""
         posterior = idata.posterior
-        sites = tuple(bm.prior_names())
+        sites = tuple(post.prior_names())
         stacked: dict[str, np.ndarray] = {}
         for name in sites:
             if name not in posterior:
@@ -251,7 +272,7 @@ class Candidates:
             rng = np.random.default_rng(int(seed))
             idx = rng.choice(total, size=int(n), replace=False)
         params = {name: stacked[name][idx] for name in sites}
-        return cls.from_params(bm, params)
+        return cls.from_params(post, params)
 
 
 def ok_from_log_density(log_density: Any) -> Any:

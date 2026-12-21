@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, fields, replace
-from typing import Any, Protocol, cast
+from typing import Any, cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -16,11 +16,14 @@ from summer4.flows.actualize import (
     FlowEdges,
     TransitionEdges,
     actualize,
+    flow_rate_refs,
+    split_roots,
     topo_sort,
 )
 from summer4.flows.algebra import apply_binary, apply_unary
 from summer4.flows.edges import EdgeMap
 from summer4.flows.initial import InitialPopulation, InitPlan
+from summer4.flows.join import DynamicSplit
 from summer4.flows.rates import (
     BinOp,
     Const,
@@ -28,22 +31,21 @@ from summer4.flows.rates import (
     FlowRef,
     GaussianPulse,
     Interp,
+    Item,
     Lookup,
     Overwrite,
+    Params,
     RateOps,
     Reduce,
+    StateArray,
     TableInterp,
     Time,
     Transform,
     UnaryOp,
     _adjust_bytes,
-    _adjust_field_paths,
-    _field_paths,
-    _flow_rate_refs,
+    _callable_key,
     _lookup_path,
     _rate_bytes,
-    derived_return_schema,
-    validate_computed_path,
 )
 from summer4.flows.stages import HoistTable, Prepared, PrepareFn, box_float_leaves
 from summer4.flows.types import FlowLike
@@ -54,10 +56,10 @@ from summer4.selectors import Selector
 _NA: int = -1
 
 
-class DerivedFn(Protocol):
-    """``derived_fn(params, *, y, t)`` producing the derived-param struct."""
+Memo = dict[int, tuple[Any, Any]]
+"""Per-call values of non-leaf rate nodes: ``id(node) -> (node, value)``."""
 
-    def __call__(self, params: object, *, y: object, t: object) -> object: ...
+_MEMO_SKIP = (Const, Time, FieldRef, Params, StateArray)
 
 
 @dataclass(frozen=True, slots=True)
@@ -291,16 +293,61 @@ def _eval_rate(
     captures: dict[str, GroupedRate],
     hoisted: Prepared | None = None,
     table: HoistTable | None = None,
+    memo: Memo | None = None,
+) -> Any:
+    """Evaluate ``expr``: a hoisted slot first, then the per-call memo, then the node.
+
+    ``derived`` is the prepared parameters (what ``Params()`` and ``FieldRef``
+    read). ``memo`` holds this call's values of non-leaf nodes by identity, so a
+    node object shared by several rates (or a saved expression) runs once.
+    """
+    if table is not None and hoisted is not None:
+        value_slot = table.slot.get((id(expr), "value"))
+        if value_slot is not None:
+            return hoisted.hoisted[value_slot]
+    use_memo = memo is not None and not isinstance(expr, _MEMO_SKIP)
+    if use_memo:
+        assert memo is not None
+        hit = memo.get(id(expr))
+        if hit is not None and hit[0] is expr:
+            return hit[1]
+    value = _eval_rate_node(
+        expr,
+        derived=derived,
+        flow_values=flow_values,
+        flow_meta=flow_meta,
+        pmap=pmap,
+        t=t,
+        y_arr=y_arr,
+        captures=captures,
+        hoisted=hoisted,
+        table=table,
+        memo=memo,
+    )
+    if use_memo:
+        assert memo is not None
+        memo[id(expr)] = (expr, value)
+    return value
+
+
+def _eval_rate_node(
+    expr: RateOps,
+    *,
+    derived: Any,
+    flow_values: Mapping[str, Any],
+    flow_meta: Mapping[str, FlowEdges],
+    pmap: PropertyMap,
+    t: object,
+    y_arr: Any,
+    captures: dict[str, GroupedRate],
+    hoisted: Prepared | None = None,
+    table: HoistTable | None = None,
+    memo: Memo | None = None,
 ) -> Any:
     import jax.numpy as jnp
 
     from summer4.flows.rates import _RATE_EVALUATORS, ArrayConst, Capture
     from summer4.jax.propertydata import PropertyData
-
-    if table is not None and hoisted is not None:
-        value_slot = table.slot.get((id(expr), "value"))
-        if value_slot is not None:
-            return hoisted.hoisted[value_slot]
 
     def child(node: RateOps) -> Any:
         return _eval_rate(
@@ -314,6 +361,7 @@ def _eval_rate(
             captures=captures,
             hoisted=hoisted,
             table=table,
+            memo=memo,
         )
 
     match expr:
@@ -321,6 +369,15 @@ def _eval_rate(
             return value
         case Time():
             return t
+        case Params():
+            return derived
+        case StateArray():
+            return y_arr
+        case Item(arg=arg, key=key):
+            value = child(arg)
+            if isinstance(key, str) and not isinstance(value, Mapping):
+                return getattr(value, key)
+            return value[key]
         case FieldRef(path=path):
             return _lookup_path(derived, path)
         case ArrayConst(value=value):
@@ -331,19 +388,26 @@ def _eval_rate(
             values = flow_values[name]
             if reduce == "sum":
                 return jnp.sum(jnp.asarray(values))
-            if isinstance(reduce, tuple) and reduce[0] == "sum_over":
+            if isinstance(reduce, tuple) and reduce[0] == "sum_by":
                 producer = flow_meta[name]
                 edge_idx = _gather_idx(producer)
                 prop = pmap.get_property(reduce[1])
                 data = _sum_mass_over(values, edge_idx, pmap, prop)
                 return GroupedRate(data=data, properties=(prop,))
             return values
-        case Reduce(sum_over=sum_over, where=where):
-            prop = pmap.get_property(sum_over.name if isinstance(sum_over, Property) else sum_over)
+        case Reduce(group_by=None, where=where):
+            if where is None:
+                return jnp.sum(y_arr, axis=-1)
+            # Constant host-built index array, one batched gather and sum.
+            idx = pmap.select(where)
+            return jnp.sum(jnp.take(y_arr, jnp.asarray(idx), axis=-1), axis=-1)
+        case Reduce(group_by=group_by, where=where):
+            assert group_by is not None  # the scalar form is handled above
+            prop = pmap.get_property(group_by.name if isinstance(group_by, Property) else group_by)
             pd = PropertyData(pmap, y_arr)
             if where is not None:
                 pd = pd.keep(where, 0.0)
-            reduced = pd.sum_over(prop)
+            reduced = pd.sum_by(prop)
             return GroupedRate(data=reduced.data, properties=(prop,))
         case Capture(name=name, inner=inner):
             value = child(inner)
@@ -429,7 +493,7 @@ def eval_closed(expr: RateOps, derived: object) -> Any:
 
     if not isinstance(expr, RateOps):
         raise TypeError(f"eval_closed expects a rate expression, got {type(expr).__name__}.")
-    if rate_stage(expr, params_are_static=True) != "run":
+    if rate_stage(expr) != "run":
         raise ValueError(
             "eval_closed only evaluates parameter-only expressions "
             "(constants and parameters, including exp, log, tanh and pow of them). "
@@ -573,6 +637,7 @@ def _eval_aligned(
     captures: dict[str, GroupedRate],
     hoisted: Prepared | None = None,
     table: HoistTable | None = None,
+    memo: Memo | None = None,
 ) -> Any:
     raw = _eval_rate(
         expr,
@@ -585,6 +650,7 @@ def _eval_aligned(
         captures=captures,
         hoisted=hoisted,
         table=table,
+        memo=memo,
     )
     pair_src, pair_dest, pair_n = _pair_info(flow)
     return _align_rate(
@@ -612,6 +678,7 @@ def _apply_adjustments(
     captures: dict[str, GroupedRate],
     hoisted: Prepared | None = None,
     table: HoistTable | None = None,
+    memo: Memo | None = None,
 ) -> Any:
     import jax.numpy as jnp
 
@@ -632,6 +699,7 @@ def _apply_adjustments(
                     captures=captures,
                     hoisted=hoisted,
                     table=table,
+                    memo=memo,
                 )
                 for arg in adj.args
             ]
@@ -650,10 +718,57 @@ def _apply_adjustments(
                 captures=captures,
                 hoisted=hoisted,
                 table=table,
+                memo=memo,
             )
             new = value if isinstance(adj, Overwrite) else prev * value
         prev = jnp.where(jnp.asarray(mask), new, prev) if mask is not None else new
     return prev
+
+
+def _dynamic_split_weight(
+    static: Any,
+    dyn: DynamicSplit,
+    eval_value: Callable[[RateOps], Any],
+    *,
+    batch_shape: tuple[int, ...],
+    name: str,
+) -> Any:
+    """Edge weights for a split whose proportions are rate expressions.
+
+    Each edge's static weight is multiplied by its destination trait's proportion
+    for every rate-valued split property, then renormalised within its group, so
+    proportions act as relative weights. A group whose proportions are all zero
+    carries no flow. Edges alone in their group keep their static weight.
+    """
+    import jax.numpy as jnp
+
+    factor: Any = None
+    for row, (prop, values) in enumerate(zip(dyn.names, dyn.values, strict=True)):
+        evaluated = []
+        for trait, expr in zip(dyn.traits[row], values, strict=True):
+            value = jnp.asarray(eval_value(expr))
+            try:
+                value = jnp.broadcast_to(value, batch_shape)
+            except ValueError as exc:
+                raise ValueError(
+                    f"Flow {name!r}: split[{prop!r}][{trait!r}] must evaluate to a scalar "
+                    f"(per batch), got shape {value.shape}."
+                ) from exc
+            evaluated.append(value)
+        table = jnp.stack(evaluated, axis=-1)
+        codes = dyn.codes[row]
+        gathered = table[..., np.maximum(codes, 0)]
+        term = jnp.where(jnp.asarray(codes >= 0), gathered, 1.0)
+        factor = term if factor is None else factor * term
+    raw = static * factor
+    totals = jnp.zeros((*raw.shape[:-1], dyn.n_groups), dtype=raw.dtype)
+    totals = totals.at[..., dyn.group].add(raw)
+    total = totals[..., dyn.group]
+    positive = total > 0.0
+    # Double-where keeps gradients finite where a group's total is zero.
+    safe_total = jnp.where(positive, total, 1.0)
+    weight = jnp.where(positive, raw / safe_total, 0.0)
+    return jnp.where(jnp.asarray(dyn.singleton), static, weight)
 
 
 def _scatter_add(target: Any, indices: NDArray[np.int32], values: Any) -> Any:
@@ -680,67 +795,76 @@ def _fuse_scatter_add(
     return _scatter_add(target, all_idx, all_vals)
 
 
-def _collect_capture_meta(expr: RateOps) -> dict[str, tuple[Property, ...]]:
-    """Walk a rate tree for nodes that expose ``__capture_meta__``."""
-    from summer4.flows.rates import BinOp, GaussianPulse, Interp, UnaryOp
+def _infer_over(expr: RateOps, pmap: PropertyMap) -> Property | None:
+    """The property ``expr``'s value is grouped by, read from the expression; else ``None``.
+
+    Grouped nodes are ``TableInterp`` (``over``), ``Reduce(group_by=)``,
+    ``FlowRef(...).sum_by(p)`` and custom nodes with a ``group_by`` property (such
+    as ``ForceOfInfection``). Arithmetic, ``Capture``, ``Defer`` and ``Item`` pass
+    their children's grouping through. Evaluation checks the answer.
+    """
+    from summer4.flows.rates import Capture, Defer, rate_children
+
+    match expr:
+        case TableInterp(over=over):
+            return over
+        case Reduce(group_by=None):
+            return None
+        case Reduce(group_by=group_by):
+            assert group_by is not None
+            return pmap.get_property(group_by.name if isinstance(group_by, Property) else group_by)
+        case FlowRef(reduce=("sum_by", name)):
+            return pmap.get_property(name)
+        case FlowRef() | Time() | Const() | FieldRef() | Params() | StateArray():
+            return None
+        case BinOp() | UnaryOp() | Capture() | Defer() | Item() | Lookup() | Interp():
+            for child in rate_children(expr):
+                found = _infer_over(child, pmap)
+                if found is not None:
+                    return found
+            return None
+        case _:
+            custom = getattr(expr, "group_by", None)
+            if isinstance(custom, Property):
+                return custom
+            for child in rate_children(expr):
+                found = _infer_over(child, pmap)
+                if found is not None:
+                    return found
+            return None
+
+
+def _collect_capture_meta(expr: RateOps, pmap: PropertyMap) -> dict[str, tuple[Property, ...]]:
+    """Walk a rate tree for captures: ``Capture`` nodes and nodes exposing ``__capture_meta__``.
+
+    A plain ``Capture(name, inner)`` records the grouping inferred from
+    ``inner``, so a :class:`~summer4.results.plan.GroupedOutput` of it is
+    labelled by its property like a ``ForceOfInfection`` capture.
+    """
+    from summer4.flows.rates import Capture, rate_children
 
     out: dict[str, tuple[Property, ...]] = {}
+    if isinstance(expr, Capture):
+        over = _infer_over(expr.inner, pmap)
+        if over is not None:
+            out[expr.name] = (over,)
     meta_fn = getattr(expr, "__capture_meta__", None)
     if callable(meta_fn):
         name, props = meta_fn()
         out[name] = props
-    match expr:
-        case BinOp(left=left, right=right):
-            out.update(_collect_capture_meta(left))
-            out.update(_collect_capture_meta(right))
-        case UnaryOp(arg=arg):
-            out.update(_collect_capture_meta(arg))
-        case Interp(breakpoints=breakpoints, values=values, arg=arg):
-            for bp in breakpoints:
-                out.update(_collect_capture_meta(bp))
-            for value in values:
-                out.update(_collect_capture_meta(value))
-            out.update(_collect_capture_meta(arg))
-        case GaussianPulse(arg=arg, centre=centre, width=width, height=height):
-            out.update(_collect_capture_meta(arg))
-            out.update(_collect_capture_meta(centre))
-            out.update(_collect_capture_meta(width))
-            out.update(_collect_capture_meta(height))
-        case _:
-            custom = getattr(expr, "__capture_children__", None)
-            if callable(custom):
-                for child in custom():
-                    out.update(_collect_capture_meta(child))
+    custom = getattr(expr, "__capture_children__", None)
+    children = custom() if callable(custom) else rate_children(expr)
+    for child in children:
+        out.update(_collect_capture_meta(child, pmap))
     return out
-
-
-def _flow_paths(flow: FlowEdges) -> set[tuple[str, ...]]:
-    paths = _field_paths(flow.rate)
-    for adj in flow.adjust:
-        paths |= _adjust_field_paths(adj)
-    return paths
 
 
 def _rate_flow_deps(flows: Mapping[str, FlowEdges]) -> frozenset[str]:
     """Flow names referenced by any rate / adjustment via ``FlowRef``."""
     names: set[str] = set()
     for flow in flows.values():
-        names |= _flow_rate_refs(flow.rate, flow.adjust)
+        names |= flow_rate_refs(flow)
     return frozenset(names)
-
-
-def _validate_plan_computed(plan: Any, derived_fn: DerivedFn | None) -> None:
-    """Validate ``ComputedValue`` paths against ``derived_fn``'s return schema."""
-    from summer4.results.plan import ComputedValue, SavePlan
-
-    if not isinstance(plan, SavePlan):
-        return
-    schema = derived_return_schema(derived_fn)
-    if schema is None:
-        return
-    for req in plan.requests.values():
-        if isinstance(req.what, ComputedValue):
-            validate_computed_path(req.what.path, schema)
 
 
 def _flow_digest(flow: FlowEdges, edge_map: EdgeMap) -> bytes:
@@ -755,6 +879,9 @@ def _flow_digest(flow: FlowEdges, edge_map: EdgeMap) -> bytes:
     for adj, mask in zip(flow.adjust, flow.adjust_masks, strict=True):
         hasher.update(_adjust_bytes(adj))
         hasher.update(b"nomask" if mask is None else np.ascontiguousarray(mask).tobytes())
+    dyn = getattr(flow, "dynamic_split", None)
+    if dyn is not None:
+        hasher.update(dyn.digest_bytes())
     return hasher.digest()
 
 
@@ -763,8 +890,6 @@ def _model_digest(
     order: tuple[str, ...],
     flows: Mapping[str, FlowEdges],
     edge_maps: Mapping[str, EdgeMap],
-    derived_fn: DerivedFn | None,
-    computed_paths: tuple[tuple[str, ...], ...],
     prepare_fn: PrepareFn | None = None,
     hoist: bool = True,
     init_plan: InitPlan | None = None,
@@ -776,26 +901,22 @@ def _model_digest(
         hasher.update(pmap.parent_row.tobytes())
     for name in order:
         hasher.update(_flow_digest(flows[name], edge_maps[name]))
-    hasher.update(b"df")
-    hasher.update(str(id(derived_fn) if derived_fn is not None else 0).encode())
-    hasher.update(repr(computed_paths).encode())
     hasher.update(b"pf")
-    hasher.update(str(id(prepare_fn) if prepare_fn is not None else 0).encode())
+    hasher.update(_callable_key(prepare_fn).encode() if prepare_fn is not None else b"0")
     hasher.update(b"hoist1" if hoist else b"hoist0")
     hasher.update(b"fuse1" if fuse_compartment_updates else b"fuse0")
     hasher.update(init_plan.digest_bytes() if init_plan is not None else b"noinit")
     return hasher.digest()
 
 
-def _eval_derived(derived_fn: DerivedFn | None, params: object, y_arr: Any, t: object) -> Any:
-    if derived_fn is None:
-        return params
-    return derived_fn(params, y=y_arr, t=t)
-
-
 @dataclass(frozen=True, slots=True)
 class SaveContext:
-    """Snapshot of one field evaluation for save functions."""
+    """Snapshot of one field evaluation, which save quantities read.
+
+    ``derived`` is the prepared parameters. ``evaluate`` evaluates a rate
+    expression at this ``t`` and state, sharing the call's hoisted values and
+    memo, so a saved expression that a flow also uses is not recomputed.
+    """
 
     t: Any
     y: Any
@@ -803,6 +924,7 @@ class SaveContext:
     derived: Any
     flows: Mapping[str, Any]
     captures: Mapping[str, GroupedRate] = field(default_factory=dict)
+    evaluate: Callable[[RateOps], Any] | None = None
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -814,7 +936,7 @@ class CompiledModel:
     adjust masks) as well as topology, so two models that differ only in split
     proportions do not collide in the jit cache.
 
-    ``derived_fn``, :class:`Transform` callables, and ``SaveFn.fn`` hash by
+    ``prepare_fn``, :class:`Transform` callables and :func:`defer` functions hash by
     identity, so a lambda defined inside a loop retraces every call.
     """
 
@@ -822,8 +944,6 @@ class CompiledModel:
     order: tuple[str, ...]
     flows: Mapping[str, FlowEdges]
     edge_maps: Mapping[str, EdgeMap]
-    derived_fn: DerivedFn | None
-    computed_paths: tuple[tuple[str, ...], ...]
     prepare_fn: PrepareFn | None = None
     hoist_table: HoistTable | None = None
     hoist: bool = True
@@ -841,8 +961,6 @@ class CompiledModel:
                 self.order,
                 self.flows,
                 self.edge_maps,
-                self.derived_fn,
-                self.computed_paths,
                 prepare_fn=self.prepare_fn,
                 hoist=self.hoist,
                 init_plan=self.init_plan,
@@ -866,6 +984,7 @@ class CompiledModel:
         import jax.numpy as jnp
 
         hoisted: list[Any] = []
+        memo: Memo = {}
         for entry in table.entries:
             if entry.part == "value":
                 hoisted.append(
@@ -878,6 +997,7 @@ class CompiledModel:
                         t=None,
                         y_arr=None,
                         captures={},
+                        memo=memo,
                     )
                 )
             elif entry.part == "breakpoints":
@@ -894,6 +1014,7 @@ class CompiledModel:
                                 t=None,
                                 y_arr=None,
                                 captures={},
+                                memo=memo,
                             )
                         )
                         for bp in entry.node.breakpoints
@@ -914,6 +1035,7 @@ class CompiledModel:
                                 t=None,
                                 y_arr=None,
                                 captures={},
+                                memo=memo,
                             )
                         )
                         for val in entry.node.values
@@ -966,7 +1088,8 @@ class CompiledModel:
             params = self.prepare(params)
         prepared = params
         y_arr, rebox = unpack_state(y, self.pmap)
-        derived = _eval_derived(self.derived_fn, prepared.params, y_arr, t)
+        derived = prepared.params
+        memo: Memo = {}
         dy: Any = jnp.zeros_like(y_arr)
         flow_values: dict[str, Any] = {}
         captures: dict[str, GroupedRate] = {}
@@ -991,6 +1114,7 @@ class CompiledModel:
                 captures=captures,
                 hoisted=prepared,
                 table=table,
+                memo=memo,
             )
             rate = rate * jnp.asarray(flow.scale)
             rate = _apply_adjustments(
@@ -1006,8 +1130,30 @@ class CompiledModel:
                 captures=captures,
                 hoisted=prepared,
                 table=table,
+                memo=memo,
             )
-            weight = jnp.asarray(flow.weight)
+            weight: Any = jnp.asarray(flow.weight)
+            dyn = getattr(flow, "dynamic_split", None)
+            if dyn is not None:
+                weight = _dynamic_split_weight(
+                    weight,
+                    dyn,
+                    lambda expr: _eval_rate(
+                        expr,
+                        derived=derived,
+                        flow_values=flow_values,
+                        flow_meta=self.flows,
+                        pmap=pmap,
+                        t=t,
+                        y_arr=y_arr,
+                        captures=captures,
+                        hoisted=prepared,
+                        table=table,
+                        memo=memo,
+                    ),
+                    batch_shape=tuple(y_arr.shape[:-1]),
+                    name=name,
+                )
             match flow:
                 case EntryEdges(dest_idx=dest_idx):
                     mass = rate * weight
@@ -1042,6 +1188,7 @@ class CompiledModel:
                         dy = _scatter_add(dy, dest_idx, mass)
         if fuse:
             dy = _fuse_scatter_add(dy, idx_parts, val_parts)
+        all_flow_values = flow_values  # unpruned, for saved expressions
         if keep is not None:
             retain = keep | _rate_flow_deps(self.flows)
             flow_values = {k: v for k, v in flow_values.items() if k in retain}
@@ -1058,8 +1205,30 @@ class CompiledModel:
         else:
             y_out = y_boxed
             dy_out = dy
+
+        def evaluate(expr: RateOps) -> Any:
+            return _eval_rate(
+                expr,
+                derived=derived,
+                flow_values=all_flow_values,
+                flow_meta=self.flows,
+                pmap=pmap,
+                t=t,
+                y_arr=y_arr,
+                captures=captures,
+                hoisted=prepared,
+                table=table,
+                memo=memo,
+            )
+
         return SaveContext(
-            t=t, y=y_out, dy=dy_out, derived=derived, flows=flow_values, captures=captures
+            t=t,
+            y=y_out,
+            dy=dy_out,
+            derived=derived,
+            flows=flow_values,
+            captures=captures,
+            evaluate=evaluate,
         )
 
     def vector_field(self, t: object, y: object, params: object) -> Any:
@@ -1067,12 +1236,17 @@ class CompiledModel:
         return self.observe(t, y, params).dy
 
     def expand(self, plan: Any) -> Any:
-        """Fill an empty (EVERYTHING) plan with compartments, flows, and computed paths."""
+        """Fill an empty (EVERYTHING) plan, and give each saved expression its ``over``.
+
+        ``EVERYTHING`` saves compartments, every flow and every captured grouped
+        rate. A :class:`~summer4.results.plan.SavedExpr` with ``over=None`` whose
+        expression is grouped by a property gets that property.
+        """
         from summer4.results.plan import (
             Compartments,
-            ComputedValue,
             FlowMass,
             GroupedOutput,
+            SavedExpr,
             SavePlan,
             SaveRequest,
         )
@@ -1080,26 +1254,37 @@ class CompiledModel:
         if not isinstance(plan, SavePlan):
             raise TypeError(f"Expected SavePlan, got {type(plan).__name__}.")
         if plan.requests:
-            _validate_plan_computed(plan, self.derived_fn)
-            return plan
+            resolved: dict[str, SaveRequest] = {}
+            changed = False
+            for key, req in plan.requests.items():
+                what = req.what
+                if isinstance(what, SavedExpr) and what.over is None:
+                    over = _infer_over(what.expr, self.pmap)
+                    if over is not None:
+                        req = replace(req, what=SavedExpr(what.expr, over=over))
+                        changed = True
+                resolved[key] = req
+            if not changed:
+                return plan
+            return SavePlan(
+                requests=resolved,
+                ts=plan.ts,
+                dense=plan.dense,
+                solver_stats=plan.solver_stats,
+            )
         requests: dict[str, SaveRequest] = {
             "compartments": SaveRequest(Compartments()),
         }
         for name in self.order:
             requests[name] = SaveRequest(FlowMass(flow=name))
-        for path in self.computed_paths:
-            key = ".".join(path)
-            requests[key] = SaveRequest(ComputedValue(path=path))
         for cap_name in self.capture_meta:
             requests[cap_name] = SaveRequest(GroupedOutput(name=cap_name))
-        expanded = SavePlan(
+        return SavePlan(
             requests=requests,
             ts=plan.ts,
             dense=plan.dense,
             solver_stats=plan.solver_stats,
         )
-        _validate_plan_computed(expanded, self.derived_fn)
-        return expanded
 
     def describe(
         self,
@@ -1118,7 +1303,7 @@ class CompiledModel:
         override the plan default).
 
         Pass ``params`` (or a pytree of ``jax.ShapeDtypeStruct`` stand-ins) when
-        the model has a ``derived_fn`` that indexes them. ``None`` remains valid
+        the model's rates or saved expressions read them. ``None`` remains valid
         for models that ignore params.
         """
         import jax
@@ -1144,8 +1329,8 @@ class CompiledModel:
             shaped = jax.eval_shape(_one, t0, y0, params)
         except Exception as exc:
             raise ValueError(
-                f"SavePlan failed shape inference (SaveFn must return statically "
-                f"shaped arrays): {exc}"
+                f"SavePlan failed shape inference (every saved quantity must have a "
+                f"static shape): {exc}"
             ) from exc
 
         if n_saves is not None:
@@ -1190,16 +1375,39 @@ class CompiledModel:
         dt: float,
         steps: int | None = None,
         save: Any = None,
-        solver: str | Any = "euler",
+        solver: str | Any | None = None,
         epoch: Any = None,
         rtol: float | None = None,
         atol: float | None = None,
         max_steps: int | None = None,
         throw: bool | None = None,
+        outputs: Any = None,
     ) -> Any:
         """Integrate and return a :class:`~summer4.results.Result`.
 
-        Exactly one of ``t1`` / ``steps``. ``solver`` is a backend —
+        With ``outputs`` (an :class:`~summer4.results.OutputSet`), solve for
+        what it needs and return its evaluated outputs instead. That is::
+
+            result = model.run(params, ..., save=outputs.plan(save))
+            return outputs.evaluate(result, params)
+
+        Exactly one of ``t1`` / ``steps``. With no ``solver`` the default is used:
+        ``summer4.solvers.default_solver()``, which is one line::
+
+            Diffrax(
+                diffrax.Tsit5(),
+                stepsize_controller=diffrax.PIDController(rtol=1e-6, atol=1e-9),
+            )
+
+        ``rtol`` / ``atol`` override those two tolerances. ``set_default_solver(...)`` and
+        the ``SUMMER4_SOLVER`` environment variable change the default for the process; an
+        explicit ``solver`` always wins. ``dt`` is required: with an adaptive solver it is
+        the first step size (``dt0``), and it also sets the default save grid
+        (``t0, t0 + dt, ...``) when the ``SavePlan`` has no ``ts``. The solver takes
+        whatever steps accuracy needs between saves (up to ``max_steps``). Pass
+        ``solver="euler"`` for fixed steps of exactly ``dt``.
+
+        ``solver`` is a backend —
         :class:`~summer4.solvers.Diffrax` holding your own diffrax solver,
         stepsize controller, adjoint and event; :class:`~summer4.solvers.Euler`;
         or any :class:`~summer4.solvers.SolverBackend` — or sugar for one: a
@@ -1226,6 +1434,30 @@ class CompiledModel:
         from summer4.results.plan import EVERYTHING, SavePlan
         from summer4.solvers.base import SolveSpec
         from summer4.solvers.resolve import resolve_solver
+
+        if outputs is not None:
+            from summer4.results.outputset import OutputSet
+
+            if not isinstance(outputs, OutputSet):
+                raise TypeError(f"outputs must be an OutputSet, got {type(outputs).__name__}.")
+            if save is not None and not isinstance(save, SavePlan):
+                raise TypeError(f"save must be a SavePlan, got {type(save).__name__}.")
+            result = self.run(
+                params,
+                y0,
+                t0=t0,
+                t1=t1,
+                dt=dt,
+                steps=steps,
+                save=outputs.plan(save),
+                solver=solver,
+                epoch=epoch,
+                rtol=rtol,
+                atol=atol,
+                max_steps=max_steps,
+                throw=throw,
+            )
+            return outputs.evaluate(result, params)
 
         prepared = self.prepare(params)
         if y0 is None:
@@ -1280,8 +1512,8 @@ class CompiledModel:
         for key, req in plan.requests.items():
             dims: tuple[str, ...]
             if isinstance(req.what, GroupedOutput) and req.what.name in self.capture_meta:
-                prop = self.capture_meta[req.what.name][0]
-                dims = ("time", prop.name)
+                props = self.capture_meta[req.what.name]
+                dims = ("time", props[0].name) if props else ("time",)
             else:
                 dims = dims_for_quantity(req.what)
             group = key_to_group[key]
@@ -1324,7 +1556,7 @@ class FlowModel:
         """Register a named flow and return a :class:`FlowRef` to it.
 
         Names must be unique. Use the returned ref in later rate expressions
-        (``death.sum()``, ``death.sum_over(location)``).
+        (``death.sum_by()``, ``death.sum_by(location)``).
         """
         if any(existing.name == flow.name for existing in self.flows):
             raise ValueError(f"Duplicate flow name {flow.name!r}.")
@@ -1399,10 +1631,10 @@ class FlowModel:
     def compile(
         self,
         *,
-        derived_fn: DerivedFn | None = None,
         prepare_fn: PrepareFn | None = None,
         hoist: bool = True,
         fuse_compartment_updates: bool = True,
+        fuse_reductions: bool = True,
         init: InitialPopulation | None = None,
         strict_pairing: bool = True,
     ) -> CompiledModel:
@@ -1414,6 +1646,18 @@ class FlowModel:
         Source-state gathers stay per-flow: concatenating them and slicing
         adds ``slice``→``pad`` cost under ``grad`` (see
         ``futureplans/vf-gather-and-mul-followups.md``).
+
+        ``fuse_reductions`` (default True) rewrites each rate (and ``Multiply`` /
+        ``Overwrite`` value) that is a weighted sum of two or more scalar
+        ``Reduce(where=...)`` terms, ``sum_k c_k * Reduce(where=sel_k)`` with
+        constant or parameter-only ``c_k``, into one gather and dot product with a
+        per-compartment weight vector built once per run
+        (:mod:`summer4.flows.fuse_reduce`). Results agree to floating-point
+        rounding. Set False to keep the term-by-term form (A/B and debugging).
+
+        To compute several values from the parameters, time and state at once
+        (what a ``derived_fn`` did before step 41), read them through
+        ``field_refs(defer(f)(Params(), y=StateArray(), t=Time()), Schema)``.
         """
         from summer4.flows.stages import HoistTable, build_hoist_table, roots_of
 
@@ -1429,25 +1673,26 @@ class FlowModel:
             [actualize(flow, self.pmap, strict_pairing=strict_pairing) for flow in self.flows]
         )
         flows = {flow.name: flow for flow in actualized}
+        if fuse_reductions:
+            from summer4.flows.fuse_reduce import fuse_flows
+
+            flows = fuse_flows(flows, self.pmap)
+            actualized = [flows[flow.name] for flow in actualized]
         order = tuple(flow.name for flow in actualized)
         edge_maps = {flow.name: flow.edge_map for flow in actualized}
-        paths: set[tuple[str, ...]] = set()
         capture_meta: dict[str, tuple[Property, ...]] = {}
         for flow in actualized:
-            paths |= _flow_paths(flow)
-            capture_meta.update(_collect_capture_meta(flow.rate))
+            capture_meta.update(_collect_capture_meta(flow.rate, self.pmap))
             for adj in flow.adjust:
                 if hasattr(adj, "value"):
-                    capture_meta.update(_collect_capture_meta(adj.value))
+                    capture_meta.update(_collect_capture_meta(adj.value, self.pmap))
                 elif hasattr(adj, "args"):
                     for arg in adj.args:
-                        capture_meta.update(_collect_capture_meta(arg))
-        computed_paths = tuple(sorted(paths))
+                        capture_meta.update(_collect_capture_meta(arg, self.pmap))
+            for root in split_roots(flow):
+                capture_meta.update(_collect_capture_meta(root, self.pmap))
         if hoist:
-            hoist_table = build_hoist_table(
-                roots_of(flows, order),
-                params_are_static=derived_fn is None,
-            )
+            hoist_table = build_hoist_table(roots_of(flows, order))
         else:
             hoist_table = HoistTable(entries=(), slot={})
         return CompiledModel(
@@ -1455,8 +1700,6 @@ class FlowModel:
             order=order,
             flows=flows,
             edge_maps=edge_maps,
-            derived_fn=derived_fn,
-            computed_paths=computed_paths,
             prepare_fn=prepare_fn,
             hoist_table=hoist_table,
             hoist=hoist,

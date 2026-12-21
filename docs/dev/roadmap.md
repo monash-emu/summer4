@@ -44,9 +44,11 @@ Follow this exactly. It assumes you know nothing about the project.
    in the body: every notebook the step ships or unblocks, and the claim to
    check in each. **The notebooks are a blocking manual sign-off** — the branch
    is not merged until the user has run them (`pixi run notebook`). Each gate
-   notebook is summer2 documentation style: an explanation of the claim, a
-   titled plot of it, and an assertion of the same claim. A notebook that only
-   asserts is not a user gate.
+   notebook is an **acceptance** notebook: it explains the claim, and for each
+   section gives a *What to check* box attached to a titled plot or a displayed
+   object. An assertion is not user acceptance; the claim's assertions live in
+   `tests/`. (This replaces the older "a titled plot and an assertion of the
+   same claim" wording; notebooks 22 and 24 are the signed-off examples.)
 8. Make the *Handoff* commit last, on this branch, before the merge. It is one
    commit, `Hand off after step N: <slug>.`, and it does four things:
 
@@ -69,6 +71,121 @@ Two conventions that are easy to get wrong:
   been taken by a step that landed out of order, use the next free two-digit
   prefix and correct this file in the same commit.
 
+## Running a step with tiered workers
+
+Steps that carry a `### Worker` section (31 onward) are run this way. The plan behind it is
+`plans/unified-lazy-idiom.plan.md` (*Execution model*). Haiku is used where a step is clearly
+defined, and the tier steps up only when an independent checker fails the work.
+
+**All coding is delegated to Claude worker subagents.** Every change a step makes to source,
+tests, notebooks or docs content is written by a worker subagent: `Agent(model="haiku")` or
+`Agent(model="sonnet")`, with a fresh context. It is never written by the orchestrator. Steps
+31–35 and 46–47 were run with Cursor implementers; their *Landed* and *Worker* lines record that
+and are left as they were. Claude has three roles:
+
+- **orchestrator**: summary, branch, briefs, checks, commits, PR, handoff and roadmap edits;
+- **worker**: implements the step from the brief;
+- **checker**: read-only review.
+
+**Tier map.** A step's `### Worker` tier names the implementer:
+
+| Tier | Use it for | Implementer |
+|---|---|---|
+| haiku | clearly defined tasks: the plan names the files, the spellings and the tests | `Agent(model="haiku")` |
+| sonnet | anything else: design choices, cross-cutting refactors, typing work | `Agent(model="sonnet")` |
+
+There is no opus implementer. When in doubt about a step's tier, use sonnet.
+
+The session told "next step" is the **orchestrator**. It may run on any model, and it writes no
+step code itself.
+
+1. **Present the step's *Summary*** to the user before any tool use, as in
+   [How to run a step](#how-to-run-a-step).
+2. **Cut the branch** from *Cut from*, and record the base SHA.
+3. **Delegate the implementation to a worker subagent.**
+   - Write the brief to `.delegations/briefs/step-N-<tier>.md` (`.delegations/` is gitignored),
+     then pass its contents as the worker's prompt. The worker sees none of the conversation, so
+     the brief is self-contained:
+
+     > You are implementing roadmap step N of summer4, in the checkout at `<repo path>`, on branch
+     > `<branch>` (already checked out). Read `AGENTS.md`, then `docs/dev/roadmap.md` § Step N
+     > (*What the previous worker left you*, *Read first*, *Do*, *Files*), then
+     > `plans/unified-lazy-idiom.plan.md` § Step N. Change only the files the step's *Files* line
+     > names, plus its step plan, tests and notebook. Run the targeted pytest files the step names
+     > (`pixi run pytest tests/<file>.py -q`), plus `pixi run lint` and `pixi run format-check`.
+     > Do not edit the roadmap step table, *Current position* or any *Handoff*. Do not commit,
+     > push, or open a PR. Do not delete, skip or loosen an existing test unless the step names
+     > that test. End with a WORKER REPORT listing:
+     > - the files changed;
+     > - the commands you ran and their results;
+     > - every deviation from the plan, with the reason.
+
+     On an escalated attempt, append the checker's findings and the `wip/` branch name ("reuse
+     what is correct").
+   - If the worker stops without a WORKER REPORT, continue it once (`SendMessage` to the same
+     agent: "Continue the task; finish with the WORKER REPORT."). A second stop counts as a FAIL.
+   - **Verify; don't trust the report.**
+     - Read `git diff` yourself.
+     - Rerun the targeted tests yourself.
+     - Then commit the working tree yourself, excluding `.delegations/`, with a message ending
+       `(Claude <tier> worker)`.
+   - A step that needs ordered commits (step 35: the characterisation test first) is two
+     delegations, with the orchestrator committing after each one.
+4. **Run the checks.**
+   - Light checks, locally: `lint`, `format-check`, `check-notebooks`, `check-branch`, `coverage`,
+     `roadmap`, `composability`.
+   - Heavy checks: `pixi run test`, `test-all`, `-e docs docs-strict`.
+     - These belong on the shared Mac mini (`~/.devq/CLAUDE-devq.md`) once a summer4 checkout
+       exists there. When it does, push the branch and run them with
+       `mini build -C <mini checkout> -- bash -lc 'git fetch && git checkout <branch> && git pull --ff-only && pixi run test && pixi run test-all && pixi run -e docs docs-strict'`.
+     - On 2026-10-14 there was no checkout on the mini, so they run locally until one exists.
+   - A red check counts as a FAIL, with the log as the finding.
+5. **Spawn the checker.** It is a Claude subagent: `Agent(model=<checker tier>)`, with a fresh
+   context. The checker reviews only; it never edits files. It is one tier above the implementer:
+   haiku→sonnet, sonnet→opus. Pass it:
+   - the step's roadmap and plan sections;
+   - `git diff <base>...HEAD`;
+   - the worker's WORKER REPORT;
+   - the step's `### Sanity check` list;
+   - this instruction:
+
+   > Verify each item by reading code or running the named targeted tests. Also verify:
+   > - (a) the changed files are within the step's *Files* line plus `plans/`, `tests/`, the
+   >   phase notebook and the docs it names, and nothing under `.delegations/` is committed;
+   > - (b) no existing test was deleted, skipped or loosened except those the step names
+   >   (`git diff <base>...HEAD -- tests/`);
+   > - (c) new tests assert the step's claims, not just execution;
+   > - (d) no new `# type: ignore`, `pytest.skip`, `xfail`, bare `except`, or digest keyed on
+   >   `id(` outside `_callable_key`;
+   > - (e) the notebook section has a *What to check* box, a titled plot or a displayed object, and no asserts;
+   > - (f) every deviation in the WORKER REPORT is recorded in the step plan.
+   >
+   > Reply `VERDICT: PASS` or `VERDICT: FAIL`, then numbered findings, each citing a checklist item
+   > and a file:line.
+
+6. **On FAIL, escalate.**
+   - Commit the attempt and push it to `wip/<slug>-<tier>`.
+   - Run `git reset --hard <base>` on the step branch.
+   - After a haiku failure, delegate again to a fresh sonnet worker, with the findings and the wip
+     branch.
+   - After a sonnet failure, try one more fresh sonnet worker with the findings. If that fails
+     too, stop and ask the user.
+7. **On PASS, hand off.**
+   - Open the PR first, with the user-gate checklist; the `**Landed:**` line needs the PR number.
+   - Then make the handoff commit: the standard handoff, plus this line under `**Landed:**`:
+     `**Worker:** Claude <tier>; checker <tier>; attempts <n> (<tiers tried>).`
+   - **Stop for the user gate.** Do not merge.
+
+Gate notebooks for these steps are **acceptance** notebooks, in the style of notebooks 22 and 24:
+
+- a *What to check* box per section;
+- a titled Plotly plot or a displayed object;
+- no asserts; the asserts live in `tests/`.
+
+Each step that touches `src/` also has its worker write a short step plan,
+`plans/<branch-slug>.plan.md`, so that `check-branch` sees a plan change.
+`plans/unified-lazy-idiom.plan.md` itself is never edited after it lands.
+
 ## Current position
 
 <!-- roadmap:current -->
@@ -78,7 +195,7 @@ Two conventions that are easy to get wrong:
 | Status | next |
 | Branch | `feat/calib-outputs` |
 | Cut from | `main` |
-| Last landed | `feat/calib-composable` |
+| Last landed | `feat/runtime-defaults` (PR #75, step 49; released as `v0.3.0a2`) |
 <!-- /roadmap:current -->
 
 ## Steps
@@ -94,19 +211,60 @@ tb-ports rows. **Phase K** (step 29 onward) works through the composability
 survey's packages ({doc}`../evaluation/composability`); its rows close `CX`
 findings and name `CP` packages. Step 29 (`CP1`) was inserted on 2026-09-28,
 after step 27, and lands before step 28; step 30 (`CP2`) was inserted on
-2026-09-28 after step 29, also before step 28.
+2026-09-28 after step 29, also before step 28. Step 46 (`CP3`, step NH2 of
+`plans/tb-nh-joint-calibration.plan.md`) was inserted on 2026-10-19, cut from
+`main` beside step 31: it lets the workflow stages run on any numpyro model, for
+the joint TB natural-history calibration in `monash-emu/tb-nh-joint-calibration`. Step 47
+(`CP7`) was inserted on 2026-10-20, cut from `main` after step 46: a NUTS tuning stage
+that picks a mass matrix, tree depth, target acceptance and warm-up length for any
+`Posterior` from short pilot runs.
+
+**Phases L and M** (steps 31–45) are the staged unification of summer4's lazy
+idioms (`plans/unified-lazy-idiom.plan.md`): one way to write rates, derived
+outputs and anything else computed from a parameter. **Phase L** (steps 31–35,
+`CP5`) is additive bridges and was inserted on 2026-10-14 to land **before
+step 28**. **Phase M** (steps 36–44, `CP6`) makes the rate tree the only
+expression type and lands **after step 28, before Track G resumes**. Step 45
+removes the deprecated doors and stays `blocked` until a release is cut after
+step 44. These steps are run with [tiered workers](#running-a-step-with-tiered-workers):
+all coding is delegated to Claude worker subagents (haiku or sonnet), and Claude
+orchestrates and checks.
 
 **Landing order after step 14.** Step numbers are not the landing order here.
 The order is fixed as:
 
 ```text
-14 → 15 → 24 → 25 → 26 → 27 → 29 → 30 → 28 → 16 → 17 → 18 → 19
+14 → 15 → 24 → 25 → 26 → 27 → 29 → 30 → 46 → 47 → 31 → 32 → 33 → 34 → 35 → 48 → 49 → 50 → 28 → 36 → 37 → 38 → 39 → 40 → 41 → 42 → 43 → 44 → 16 → 17 → 18 → 19
 ```
 
 Phase J comes **directly after step 15** and before Track G resumes at step 16.
 Steps 24–27 would technically run on step 14 alone, but they are not started
 before step 15 lands. Each handoff below names its successor explicitly;
 `tests/test_roadmap.py` checks that they agree with this line.
+Step 46 is independent of Phases L and M and does not move *Current position*;
+the line places it where it was cut. If Phase L steps merge first, whoever
+merges step 46 moves it in this line to where it actually landed and fixes the
+two handoffs either side.
+Step 47 is placed the same way, after step 46.
+Step 50 (`feat/multi-model`, multi-model calibration helpers) was cut from `main` on
+2026-11-17 while step 28 was current. Like step 46 it does not move *Current position*; the
+line places it where it was cut.
+Step 51 (`feat/output-requests`, summer2-style output requests) was cut from `main` on
+2026-11-19 while step 28 was current, the same way: it does not move *Current position*. It
+uses only `OutputSet`'s public surface, so it lands before `CP6` (steps 36-44); step 38 must keep
+`tests/test_output_requests.py` green unchanged.
+Step 52 (`feat/kiribati-gaps`) was cut from `main` on 2026-11-19, after PR #83, while step 28 was
+current, the same way: it does not move *Current position*. It fixes or records the summer4 gaps
+found porting the Kiribati TB model (`plans/kiribati-gaps.plan.md`).
+**Phase N** (step 48, `feat/clean-surface`, `plans/clean-surface.plan.md`) was inserted on
+2026-10-30, after PRs #69–#71 merged and before step 28. It removes the spellings that already
+have working replacements, rebuilds the published documentation in the unified idiom only, and
+publishes it to GitHub Pages. From then on Phase M deletes each old door in the step that lands
+its replacement, so step 45 has nothing left to do and is marked `done` (absorbed).
+Step 49 (`feat/runtime-defaults`, `plans/runtime-defaults.plan.md`) was inserted on 2026-11-11,
+after step 48 and before step 28. It makes the defaults accurate and fast with nothing to
+configure: Tsit5 with an adaptive controller as the default solver, one JAX host device per CPU
+core on import, and parallel MCMC chains when the devices allow.
 
 <!-- roadmap:steps -->
 | Step | Phase | WP | Branch | Plan | Section | Status | Closes |
@@ -141,6 +299,28 @@ before step 15 lands. Each handoff below names its successor explicitly;
 | 28 | J | WP19 | `feat/calib-outputs` | `plans/calibration-toolkit.plan.md` | Step 28 | next | CW10 CW11 |
 | 29 | K | CP1 | `feat/solve-composable` | `plans/solve-composable.plan.md` | Whole | done | CX1 CX2 CX3 CX4 CX5 |
 | 30 | K | CP2 | `feat/calib-composable` | `plans/calib-composable.plan.md` | Whole | done | CX16 CX17 CX18 CX19 CX24 |
+| 31 | L | CP5 | `fix/likelihood-scale-expr` | `plans/unified-lazy-idiom.plan.md` | Step 31 | done | CX26 |
+| 32 | L | CP5 | `feat/output-ufuncs` | `plans/unified-lazy-idiom.plan.md` | Step 32 | done | CX27 |
+| 33 | L | CP5 | `feat/output-defer` | `plans/unified-lazy-idiom.plan.md` | Step 33 | done | CX28 |
+| 34 | L | CP5 | `feat/named-callables` | `plans/unified-lazy-idiom.plan.md` | Step 34 | done | CX7 |
+| 35 | L | CP5 | `fix/rate-children-fold` | `plans/unified-lazy-idiom.plan.md` | Step 35 | done | CX29 |
+| 36 | M | CP6 | `feat/stage-lattice` | `plans/unified-lazy-idiom.plan.md` | Step 36 | planned | — |
+| 37 | M | CP6 | `feat/post-stage-nodes` | `plans/unified-lazy-idiom.plan.md` | Step 37 | planned | — |
+| 38 | M | CP6 | `feat/outputset-on-rate-nodes` | `plans/unified-lazy-idiom.plan.md` | Step 38 | planned | CX30 |
+| 39 | M | CP6 | `feat/shared-nodes-and-fields` | `plans/unified-lazy-idiom.plan.md` | Step 39 | planned | — |
+| 40 | M | CP6 | `feat/save-expressions` | `plans/save-expressions.plan.md` | Part C | done | CX32 |
+| 41 | M | CP6 | `feat/save-expressions` | `plans/save-expressions.plan.md` | Parts A, B | done | CX31 |
+| 42 | M | CP6 | `feat/callable-doors` | `plans/unified-lazy-idiom.plan.md` | Step 42 | planned | CX33 CX11 |
+| 43 | M | CP6 | `feat/typed-stages` | `plans/unified-lazy-idiom.plan.md` | Step 43 | planned | CX34 |
+| 44 | M | CP6 | `docs/unified-lazy-idiom` | `plans/unified-lazy-idiom.plan.md` | Step 44 | planned | — |
+| 45 | M | — | `chore/remove-deprecated-doors` | `plans/unified-lazy-idiom.plan.md` | Step 45 | done | — |
+| 46 | K | CP3 | `feat/calib-posterior-protocol` | `plans/tb-nh-joint-calibration.plan.md` | §4, §5 NH2 | done | CX21 CX22 CX35 |
+| 47 | K | CP7 | `feat/nuts-tuning` | `plans/nuts-tuning.plan.md` | all | done | CX36 CX37 CX38 |
+| 48 | N | — | `feat/clean-surface` | `plans/clean-surface.plan.md` | Steps C0–C9 | done | — |
+| 49 | N | — | `feat/runtime-defaults` | `plans/runtime-defaults.plan.md` | Steps R0–R5 | done | — |
+| 50 | K | CP9 | `feat/multi-model` | `plans/multi-model-helpers.plan.md` | all | done | CX46 CX47 CX48 |
+| 51 | K | CP10 | `feat/output-requests` | `plans/output-requests.plan.md` | all | done | CX49 CX50 |
+| 52 | K | CP11 | `feat/kiribati-gaps` | `plans/kiribati-gaps.plan.md` | all | done | CX51 CX52 CX53 CX54 CX55 CX56 CX58 |
 <!-- /roadmap:steps -->
 
 `Closes` lists row IDs of {doc}`../evaluation/tb-ports` (and, where a step moves
@@ -166,6 +346,13 @@ changed about them is recorded here instead, and overrides them.
 | `tb-ports-feature-completeness` | §10.3 | The object `posterior_runs` returns must keep **per-draw outputs** (for example `runs.samples(scenario, output)` → shape `(n, t)`), not only quantiles, so step 28 can draw spaghetti plots from it. Keep its draw input a plain unconstrained/constrained site dict internally so step 28 can pass `Candidates` as well as `InferenceData` |
 | `tb-ports-feature-completeness` | §10.4 | Notebook `12-calibration` / step-15 `14-calibration` are taken. Step 13 ships `examples/notebooks/17-priors-and-likelihoods.ipynb`. Step 15 uses the next free `18-calibration.ipynb` |
 | `tb-ports-feature-completeness` | §10.2 | No `preprocess=` on `BayesianModel`. Run-start work uses `FlowModel.compile(prepare_fn=...)`. `futureplans/wp10-preprocess-is-prepare-fn.md` is deleted |
+| `unified-lazy-idiom` | Step 33 | `defer()` returns `Callable[..., Any]`, not `Callable[..., Defer \| OutputExpr]`. The union made every documented spelling a mypy error (`outputs[...] = defer(f)(...)`, `eval_closed(defer(...))`, `r: RateOps = defer(f)(Time())`). Keep `Any` until steps 36–38 merge the two expression languages, and do not re-widen it |
+| `unified-lazy-idiom` | *Execution model* | From 2026-10-29 workers are Claude subagents, not Cursor: haiku for clearly defined steps, sonnet for everything else, and no opus implementer (step 42 moves from opus to sonnet). A sonnet failure gets one more fresh sonnet attempt, then the orchestrator stops and asks. See [Running a step with tiered workers](#running-a-step-with-tiered-workers) |
+| `unified-lazy-idiom` | Steps 40, 41, 42, 45 | **Delete outright, no deprecation cycle** (user, 2026-10-30). Step 40 deletes `SaveFn` and `ComputedValue`; step 41 deletes `compile(derived_fn=...)`, `derived_refs`, rule R3 and the `params_are_static` keyword with its test call sites (the "hoist table unchanged for `derived_fn` models" test goes); step 42 deletes the bare-callable FOI `kind`. Each step migrates every caller and keeps equivalence tests only as replacement-only tests with hand values. Step 45 is absorbed and marked `done`. Notebook 27's "before" sections become text-only; its comparison plots use values saved from the old idiom before removal, or hand-computed references |
+| `unified-lazy-idiom` | Steps 36–44 | Step 48 rebuilt the published docs (`docs/guide/`, `docs/textbook/`, `docs/roadmap.md`). Each Phase M step that lands a replacement adds the new idiom to the matching guide page and deletes that door's row from `docs/roadmap.md` § *Still here, on the way out*. Step 44 only converts what Phase M added; `tests/test_docs_idiom.py` must keep passing |
+| `unified-lazy-idiom` | Step 42 | If step 48 (C2) removed the InitialPopulation callables, step 42's initial-population half is already done; see step 48's handoff |
+| `unified-lazy-idiom` | Steps 36–41 | **Steps 40 and 41 landed first, standalone** (user, 2026-11-19), on `feat/save-expressions` with `plans/save-expressions.plan.md`, on today's `OutputExpr`. They also landed the part of step 39 that step 41 needs: the per-call memo, `Item`, `field_refs`, `Params()` and `StateArray()` (step 39's sin-count and equivalence tests are in `tests/test_shared_nodes.py`; notebook 27 does not exist, the user gate is `40-save-expressions.ipynb`). Step 36 drops `params_are_static` from its scope (already gone). Step 38 must port `SavedExpr` lifting (`_coerce` of a step-stage rate expression) onto `Saved(SavedExpr(...))` and keep `tests/test_save_expressions.py` and `tests/test_output_requests.py` green unchanged. Step 39 is left with only what 41 did not need |
+| `wp9-contact-surveys`, `wp17-foi-susceptibility` | Steps 16–19 | Step 48 replaced the docs tree. Open PRs #46, #47, #50 and #52 must rebase onto it: textbook pages go under `docs/textbook/`, user-guide material under `docs/guide/`, and nothing may use an idiom `tests/test_docs_idiom.py` forbids |
 
 ---
 
@@ -1113,6 +1300,16 @@ the chapter onto it, and moves chapter 15 from `partial` to `full` — the last
 textbook chapter outside the contact-survey block. It is independent of phases
 B–F but is cheapest after step 8, whose selector-keyed weights it reuses.
 
+### What the previous worker left you
+
+- **Phases L and M (steps 31–44) land before you.** Step 35 replaced the
+  per-pass child walks with one `rate_children`, so where
+  `plans/wp17-foi-susceptibility.plan.md` (around lines 54 and 111) says to
+  extend `ForceOfInfection.__field_paths__`, extend
+  `ForceOfInfection.__rate_children__` instead. Its `__field_paths__` and
+  `__flow_refs__` no longer exist. Check the Phase M handoffs for anything
+  else that changed in `summer4.epi.infection`.
+
 ### Read first
 
 1. `AGENTS.md`
@@ -1258,7 +1455,8 @@ gate:** all four chapters.
 ### Handoff
 
 Set step 19 `done`, step 20 `next`. Track G is finished; the only textbook row
-still short of `full` should be none.
+still short of `full` should be none. Then, once a release has been cut after
+step 44, step 45 `next` (it is `blocked` until then).
 
 ---
 
@@ -1864,7 +2062,43 @@ notebook composes every stage, plus two shorter compositions. It lands on
   `23-solve-backends.ipynb`. `CX1`–`CX5` are `done` in the composability
   survey.
 - Your gate notebook is **`25-calibration-workflow.ipynb`** (23 went to step
-  29, 24 to step 30).
+  29, 24 to step 30; 26 is Phase L's, 27 is reserved for Phase M).
+- **Phase L is on `main`.** The user signed off notebook 26 on 2026-10-29, and
+  PRs #56–#59 were merged down the stack into #55, which merged into `main`.
+  **This step is already implemented on PR #48** (`feat/calib-outputs`, handoff
+  commit 550329c, 2026-09-29), on a base older than Phase L and steps 46–47.
+  Do not start over: merge `main` into `feat/calib-outputs`, retarget #48 onto
+  `main`, resolve conflicts (keep both sides' ledger rows, then
+  `pixi run coverage-write` / `composability-write`), adapt anything Phase L
+  changed, rerun the exit checks, and stop for the notebook-25 user gate.
+- **Steps 46 and 47 also landed before you** (PRs #60, #61): workflow stages
+  take any `Posterior` (`NumpyroPosterior`), and notebooks 28 and 29 are taken.
+- **Workers are Claude subagents now, not Cursor** (PR #62): haiku for clearly
+  defined steps, sonnet for anything else. See
+  [Running a step with tiered workers](#running-a-step-with-tiered-workers).
+- **Phase L worker tally:**
+
+  | Step | Final tier | Attempts | Escalated because |
+  |---|---|---|---|
+  | 31 | haiku | 1 | — |
+  | 32 | haiku | 1 | — |
+  | 33 | opus | 3 | an unrecorded deviation, then the plan's own wrong `defer` return annotation |
+  | 34 | haiku | 1 | — |
+  | 35 | opus | 2 | sonnet's code passed; its step plan omitted the deviations |
+
+  No haiku attempt ever failed on code correctness. Every failure was
+  bookkeeping, or an error in the master plan.
+- **Phase L (steps 31–35) landed before you.** Its spellings are available in
+  notebook 25:
+  - `defer(f)(outputs.ref(...), Param(...))` applies a function to outputs;
+  - `np.*` and the named helpers work on `outputs.ref(...)`;
+  - likelihood `sd=` / `dispersion=` take expressions such as
+    `np.exp(Param("log_k"))`;
+  - `named(fn, name)` keys a callable for the jit cache.
+
+  Phase M (steps 36–44) rewrites `OutputSet` internals after you and will
+  update notebook 25's calls. Assert values, not node classes, in any test you
+  add.
 - **Step 30 (`CP2`) landed before you** (PR #45). The entry points now return
   run objects: `wf.optimize` → `wf.OptimizeRun` (`.candidates`, `.loss_trace`,
   `.best_params`, `.extend()`, cumulative `.history`); `bm.find_map` → the same
@@ -1908,8 +2142,8 @@ ledger must then read *Calibration workflow rows complete today: **11 of
 
 ### Handoff
 
-Set step 28 `done`, step 16 `next` (Track G resumes — see *Landing order
-after step 14*). Phase J is finished; record which stages users should reach
+Set step 28 `done`, step 36 `next` (Phase M of the lazy-idiom unification;
+Track G resumes at step 16 after step 44 — see *Landing order after step 14*). Phase J is finished; record which stages users should reach
 for first.
 
 
@@ -2006,6 +2240,1755 @@ and `pixi run -e docs docs-strict` (the textbook chapter 20 calls change).
 Set step 30 `done`, step 28 `next`. Record in step 28's *What the previous
 worker left you* that `sample` / `find_map` / `optimize` now return run
 objects (`.idata`, `.best_params`, `.candidates`).
+
+(Re-sequenced 2026-10-14: step 31 `next`. Phase L, steps 31–35, was inserted
+ahead of step 28, which now follows step 35.)
+
+(Re-sequenced 2026-10-19: step 46 `next` beside step 31. Step 46 was cut from
+`main` while step 31 was current and does not move *Current position*.)
+
+---
+
+## Step 31 — `fix/likelihood-scale-expr`
+
+**Landed:** fix/likelihood-scale-expr, PR #55, 2026-10-15.
+**Worker:** Cursor claude-haiku-5-5-thinking-high (haiku); checker sonnet; attempts 1 (haiku, with two resumes of the same chat: the gate-model switch and a text fix); receipts 20261014-213438, 20261014-214404, 20261014-214801.
+
+### Summary
+
+Likelihood `sd=` and `dispersion=` accept any parameter-only rate expression,
+such as `np.exp(Param("log_k"))`, not only a bare `Param`. `resolve_scale`
+routes every `RateOps` through `eval_closed`. It lands on
+`fix/likelihood-scale-expr` and closes `CX26`. It also creates the Phase L gate
+notebook `26-lazy-idiom-bridges.ipynb`.
+
+### What the previous worker left you
+
+- **This step was inserted on 2026-10-14**, ahead of step 28, by the plan
+  `plans/unified-lazy-idiom.plan.md` (the user chose to run Phase L before step
+  28, and Phase M after it). Read that plan's *Context* and *Execution model*
+  first.
+- **This is the first step run with tiered workers, with Cursor writing all
+  the code.** Follow
+  [Running a step with tiered workers](#running-a-step-with-tiered-workers)
+  exactly. Record the worker line in the handoff, because it is the first data
+  point on how far the haiku tier gets.
+- There is no checkout on the mini yet, so the heavy checks run locally.
+
+### Worker
+
+Implementer: **haiku**, delegated to Cursor
+(`--model claude-haiku-5-5-thinking-high`). Checker: **sonnet**.
+Escalate per [Running a step with tiered workers](#running-a-step-with-tiered-workers).
+
+### Files
+
+`src/summer4/epi/calibration/likelihoods.py`, `tests/test_epi_calibration.py`,
+`examples/notebooks/26-lazy-idiom-bridges.ipynb` (new),
+`plans/likelihood-scale-expr.plan.md` (new step plan).
+
+### Read first
+
+1. `AGENTS.md`
+2. `plans/unified-lazy-idiom.plan.md`: *Execution model*, then § *Step 31*
+3. {doc}`../evaluation/composability`: rows `CX26` and packages `CP5` / `CP6`
+4. Every file in *Files* that already exists, at the lines the plan cites
+
+### Do
+
+Follow `plans/unified-lazy-idiom.plan.md` § *Step 31* exactly. Where it and this
+section disagree, this section wins, and the correction is recorded in
+[Corrections to committed plans](#corrections-to-committed-plans).
+
+Write the step plan `plans/likelihood-scale-expr.plan.md`: one line saying
+"Implements Step 31 of `unified-lazy-idiom.plan.md`", followed by every
+deviation and its reason.
+
+Notebook: `26-lazy-idiom-bridges.ipynb` section A (new notebook), in the
+acceptance style: a *What to check* box per section, a titled Plotly plot or a
+displayed object, and no asserts (asserts live in `tests/`).
+
+Set the closed findings to `done` in {doc}`../evaluation/composability` in the
+same commit as the code, then run `pixi run composability-write`.
+
+Cut from: `main`. Merges into: `main`.
+
+### Sanity check
+
+The checker verifies these items, plus the checklist every step gets (see
+[Running a step with tiered workers](#running-a-step-with-tiered-workers)):
+
+- No branch of `resolve_scale` returns a `RateOps`.
+- The existing `Prior`/`FieldRef` tests are untouched and green.
+- `resolve_scale(Param("a")*2, {"a": 1.5}) == 3.0` is tested, and so are the
+  jit, grad and `Time()`-raises cases.
+- CX26 is `done` in the composability survey.
+
+### Exit checks
+
+The [standard checks](#exit-checks-every-step), plus `pixi run composability`.
+**User gate:** `26-lazy-idiom-bridges.ipynb` section A (new notebook).
+
+### Handoff
+
+Set step 31 `done`, step 32 `next`.
+
+---
+
+## Step 32 — `feat/output-ufuncs`
+
+**Landed:** feat/output-ufuncs, PR #56, 2026-10-15.
+**Worker:** Cursor claude-haiku-5-5-thinking-high (haiku); checker sonnet; attempts 1 (haiku); receipts 20261015-061721.
+
+### Summary
+
+`np.exp`, `np.sin`, `np.maximum`, `np.clip` and the named helpers (`tanh`,
+`maximum`, ...) work on `outputs.ref(...)`. They use the shared `algebra`
+dispatch in a new `output_expr` mode. `Param("s") * outputs.ref("x")` works too.
+It lands on `feat/output-ufuncs` and closes `CX27`.
+
+### What the previous worker left you
+
+- **Cut this branch from `fix/likelihood-scale-expr`, not `main`.** Step 31's
+  PR (#55) is waiting for the user gate, and the user asked for Phase L to keep
+  going without pausing. Steps 32–35 are therefore stacked: each PR targets
+  the previous step's branch. Once a lower PR merges, retarget the next one
+  onto `main`.
+- **Notebook 26's gate model is SEIRS, not SEIR.** It has waning immunity at
+  `omega` = 1/120 per day. Without waning, the first wave burns out in about 40
+  of the 104 weeks, which leaves the dispersion likelihood uninformative.
+  Reuse the model as it is for section B.
+- **`jupyter nbconvert` is not installed** in the pixi environment. Check that
+  the notebook executes with `pixi run pytest tests/test_notebooks.py -q -k 26`,
+  which runs it in about 3 s.
+- **Write Cursor briefs to a file and pass them with `-f`.** A brief passed as a
+  shell string in double quotes loses its backticked names to command
+  substitution; that is how `eval_closed` vanished from the CX26 row on the
+  first attempt.
+- `resolve_scale` now routes every `RateOps`, including a bare `FieldRef`,
+  through `eval_closed`. Nothing else in `summer4.flows` changed.
+
+### Worker
+
+Implementer: **haiku**, delegated to Cursor
+(`--model claude-haiku-5-5-thinking-high`). Checker: **sonnet**.
+Escalate per [Running a step with tiered workers](#running-a-step-with-tiered-workers).
+
+### Files
+
+`src/summer4/flows/algebra.py`, `src/summer4/flows/rates.py`,
+`src/summer4/results/outputset.py`, `tests/test_output_expr_dispatch.py` (new),
+notebook 26, `plans/output-ufuncs.plan.md` (new).
+
+### Read first
+
+1. `AGENTS.md`
+2. `plans/unified-lazy-idiom.plan.md`: *Execution model*, then § *Step 32*
+3. {doc}`../evaluation/composability`: rows `CX27` and packages `CP5` / `CP6`
+4. Every file in *Files* that already exists, at the lines the plan cites
+
+### Do
+
+Follow `plans/unified-lazy-idiom.plan.md` § *Step 32* exactly. Where it and this
+section disagree, this section wins, and the correction is recorded in
+[Corrections to committed plans](#corrections-to-committed-plans).
+
+Write the step plan `plans/output-ufuncs.plan.md`: one line saying "Implements
+Step 32 of `unified-lazy-idiom.plan.md`", followed by every deviation and its
+reason.
+
+Notebook: `26-lazy-idiom-bridges.ipynb` section B, in the acceptance style: a
+*What to check* box per section, a titled Plotly plot or a displayed object, and
+no asserts (asserts live in `tests/`).
+
+Set the closed findings to `done` in {doc}`../evaluation/composability` in the
+same commit as the code, then run `pixi run composability-write`.
+
+Cut from: `main`. Merges into: `main`.
+
+### Sanity check
+
+The checker verifies these items, plus the checklist every step gets (see
+[Running a step with tiered workers](#running-a-step-with-tiered-workers)):
+
+- `DENY_OPS` still refuses comparisons.
+- No new alias map was introduced.
+- The ndarray-left and RateOps-left cases are tested.
+- The tests assert evaluated values, not node classes or `kind` strings.
+- CX27 is `done`.
+
+### Exit checks
+
+The [standard checks](#exit-checks-every-step), plus `pixi run composability`.
+**User gate:** `26-lazy-idiom-bridges.ipynb` section B.
+
+### Handoff
+
+Set step 32 `done`, step 33 `next`.
+
+---
+
+## Step 33 — `feat/output-defer`
+
+**Landed:** feat/output-defer, PR #57, 2026-10-15.
+**Worker:** Cursor claude-opus-5-5-high (opus); checker opus (fresh context); attempts 3 (haiku → sonnet → opus); receipts 20261015-064127, 20261015-065650, 20261015-070319.
+
+### Summary
+
+`defer(f)(outputs.ref("incidence"), Param("delay"))` builds a post-solve node.
+It is the port of summer2's `Function(f, [DerivedOutput(...), Parameter(...)])`,
+with a documented return contract. The gate model gains notifications (delayed
+incidence). It lands on `feat/output-defer` and closes `CX28`.
+
+### What the previous worker left you
+
+- **Stacked again.** Cut from `feat/output-ufuncs`; the PR targets it (#56,
+  itself on #55). Retarget once the lower PRs merge.
+- `OutputExpr` now has `__array_ufunc__` / `__array_function__` (mode
+  `output_expr` in `algebra._apply_mode`, which calls `outputset._coerce` and
+  `outputset._binary`). The `rates` helpers (`_unary`, `_binary`, `clip`) build
+  `OutputExpr` nodes when an operand is one, and `RateOps` operators return
+  `NotImplemented` against an `OutputExpr`. Your `defer` branch sits alongside
+  these; `_is_output_expr` in `rates.py` is the helper to reuse.
+- Comparisons on an `OutputExpr` raise `ValueError` (via `DENY_OPS`), not
+  `TypeError`.
+- Section B of notebook 26 has two wording nits the checker flagged (an unused
+  `tanh` mention; "scores exactly like" in row B). The step 33 brief asks
+  Cursor to fix them while it edits the notebook.
+
+### Worker
+
+Implementer: **haiku**, delegated to Cursor
+(`--model claude-haiku-5-5-thinking-high`). Checker: **sonnet**.
+Escalate per [Running a step with tiered workers](#running-a-step-with-tiered-workers).
+
+### Files
+
+`src/summer4/flows/rates.py` (`defer`), `src/summer4/results/outputset.py`,
+`tests/test_output_defer.py` (new), notebook 26, `plans/output-defer.plan.md`
+(new).
+
+### Read first
+
+1. `AGENTS.md`
+2. `plans/unified-lazy-idiom.plan.md`: *Execution model*, then § *Step 33*
+3. {doc}`../evaluation/composability`: rows `CX28` and packages `CP5` / `CP6`
+4. Every file in *Files* that already exists, at the lines the plan cites
+
+### Do
+
+Follow `plans/unified-lazy-idiom.plan.md` § *Step 33* exactly. Where it and this
+section disagree, this section wins, and the correction is recorded in
+[Corrections to committed plans](#corrections-to-committed-plans).
+
+Write the step plan `plans/output-defer.plan.md`: one line saying "Implements
+Step 33 of `unified-lazy-idiom.plan.md`", followed by every deviation and its
+reason.
+
+Notebook: `26-lazy-idiom-bridges.ipynb` section C, in the acceptance style: a
+*What to check* box per section, a titled Plotly plot or a displayed object, and
+no asserts (asserts live in `tests/`).
+
+Set the closed findings to `done` in {doc}`../evaluation/composability` in the
+same commit as the code, then run `pixi run composability-write`.
+
+Cut from: `main`. Merges into: `main`.
+
+### Sanity check
+
+The checker verifies these items, plus the checklist every step gets (see
+[Running a step with tiered workers](#running-a-step-with-tiered-workers)):
+
+- `tests/test_rate_defer.py` is untouched and green.
+- Both return branches (an `Output`, and a same-shape array) are tested, plus
+  the bad-shape error.
+- An output passed as a keyword argument is saved by `plan()`.
+- CX28 is `done`.
+
+### Exit checks
+
+The [standard checks](#exit-checks-every-step), plus `pixi run composability`.
+**User gate:** `26-lazy-idiom-bridges.ipynb` section C.
+
+### Handoff
+
+Set step 33 `done`, step 34 `next`.
+
+---
+
+## Step 34 — `feat/named-callables`
+
+**Landed:** feat/named-callables, PR #58, 2026-10-15.
+**Worker:** Cursor claude-haiku-5-5-thinking-high (haiku); checker sonnet; attempts 1 (haiku, two resumes for brief-permitted doc fixes); receipts 20261015-071856.
+
+### Summary
+
+`named(fn, "seasonal")` gives any callable hook a stable digest key: Transform,
+SaveFn, derived_fn, prepare_fn, InitialPopulation callables and FOI `kind`.
+Rebuilding a model with a fresh closure therefore hits the jit cache, under the
+same contract as `defer(name=)`. It lands on `feat/named-callables` and closes
+`CX7`.
+
+### What the previous worker left you
+
+- **Stacked:** cut from `feat/output-defer` (PR #57, on #56 and #55).
+- **Step 33 needed all three tiers.**
+  - Haiku's work was correct but left a deviation unrecorded.
+  - Sonnet then followed the master plan's `Defer | OutputExpr` return annotation, which an opus
+    checker showed breaks mypy for the documented spellings.
+  - `defer` now returns `Callable[..., Any]` (see *Corrections to committed plans*).
+  - Lesson for briefs: when a plan prescribes a type annotation, ask the implementer to prove it
+    with a `/tmp` mypy probe of the user-facing spellings.
+- `Defer.__rate_bytes__` is unchanged by step 33. Your `_callable_key` change there must keep the
+  unnamed encoding (`str(id(fn))`), so the `tests/test_rate_dispatch.py` goldens stay
+  byte-identical.
+- The step 34 brief also carries two cosmetic notebook-26 and step-plan fixes from the step 33
+  review.
+
+### Worker
+
+Implementer: **haiku**, delegated to Cursor
+(`--model claude-haiku-5-5-thinking-high`). Checker: **sonnet**.
+Escalate per [Running a step with tiered workers](#running-a-step-with-tiered-workers).
+
+### Files
+
+`src/summer4/flows/rates.py`, `compiled.py`, `initial.py`, `flows/__init__.py`,
+`src/summer4/__init__.py`, `src/summer4/results/plan.py`,
+`src/summer4/epi/infection.py`, `docs/dev/rate-expressions.md`,
+`tests/test_named_callables.py` (new), notebook 26,
+`plans/named-callables.plan.md` (new).
+
+### Read first
+
+1. `AGENTS.md`
+2. `plans/unified-lazy-idiom.plan.md`: *Execution model*, then § *Step 34*
+3. {doc}`../evaluation/composability`: rows `CX7` and packages `CP5` / `CP6`
+4. Every file in *Files* that already exists, at the lines the plan cites
+
+### Do
+
+Follow `plans/unified-lazy-idiom.plan.md` § *Step 34* exactly. Where it and this
+section disagree, this section wins, and the correction is recorded in
+[Corrections to committed plans](#corrections-to-committed-plans).
+
+Write the step plan `plans/named-callables.plan.md`: one line saying "Implements
+Step 34 of `unified-lazy-idiom.plan.md`", followed by every deviation and its
+reason.
+
+Notebook: `26-lazy-idiom-bridges.ipynb` section D, in the acceptance style: a
+*What to check* box per section, a titled Plotly plot or a displayed object, and
+no asserts (asserts live in `tests/`).
+
+Set the closed findings to `done` in {doc}`../evaluation/composability` in the
+same commit as the code, then run `pixi run composability-write`.
+
+Cut from: `main`. Merges into: `main`.
+
+### Sanity check
+
+The checker verifies these items, plus the checklist every step gets (see
+[Running a step with tiered workers](#running-a-step-with-tiered-workers)):
+
+- Every digest that keys on a callable goes through `_callable_key`. The
+  remaining `id(` uses (hoist slots, the jit cache) are allowed.
+- `tests/test_rate_dispatch.py` goldens are green.
+- `derived_fn=named(f, "d")` still validates its `ComputedValue` schema.
+- CX7 is `done`.
+
+### Exit checks
+
+The [standard checks](#exit-checks-every-step), plus `pixi run composability`.
+**User gate:** `26-lazy-idiom-bridges.ipynb` section D.
+
+### Handoff
+
+Set step 34 `done`, step 35 `next`.
+
+---
+
+## Step 35 — `fix/rate-children-fold`
+
+**Landed:** fix/rate-children-fold, PR #59, 2026-10-15.
+**Worker:** Cursor claude-opus-5-5-high (opus); checker opus (fresh context); attempts 2 (sonnet → opus; sonnet's code passed, its step plan omitted the deviations); receipts 20261015-080724 and its resumes, plus the opus fix-up.
+
+### Summary
+
+One `rate_children(expr)` replaces the duplicated child walks, so a custom node
+needs only `__rate_children__` and `__rate_bytes__`. This fixes `FlowRef`s lost
+under `ForceOfInfection` (never topologically ordered) and capture metadata lost
+under `TableInterp` / `Lookup`. A characterisation test is committed first. It
+lands on `fix/rate-children-fold` and closes `CX29`, which finishes Phase L.
+
+### What the previous worker left you
+
+- **Stacked:** cut from `feat/named-callables` (PR #58, on #57, #56, #55).
+- `_callable_key` (`src/summer4/flows/rates.py`) is the only place a digest keys on a callable.
+  `ForceOfInfection.__rate_bytes__` now uses it for a callable `kind`. Leave `__rate_bytes__`
+  alone in this step: the refold must not change `_rate_bytes` or `_eval_rate`.
+- **Run this step as two Cursor delegations** (briefs `step-35a-sonnet.md` and
+  `step-35b-sonnet.md`). Commit the characterisation test after the first, before delegating the
+  refactor.
+- The 35b brief also carries two cosmetic notebook-26 title-cell fixes from the step 34 review.
+- **Lesson from step 34:** a brief's "Also fix" list must also widen its *Constraints* file list.
+  Otherwise a careful implementer refuses the edit, rightly.
+
+### Worker
+
+Implementer: **sonnet**, delegated to Cursor (`--model claude-sonnet-5-5-high`).
+Checker: **opus**. Escalate per [Running a step with tiered
+workers](#running-a-step-with-tiered-workers).
+
+### Files
+
+`src/summer4/flows/rates.py`, `stages.py`, `compiled.py`, `flows/__init__.py`,
+`src/summer4/epi/infection.py`, `docs/dev/rate-expressions.md`,
+`docs/cookbook/01-custom-rates.ipynb`,
+`examples/notebooks/14-custom-rate-nodes.ipynb`, `tests/test_rate_children.py`
+(new), notebook 26, `plans/rate-children-fold.plan.md` (new).
+
+### Read first
+
+1. `AGENTS.md`
+2. `plans/unified-lazy-idiom.plan.md`: *Execution model*, then § *Step 35*
+3. {doc}`../evaluation/composability`: rows `CX29` and packages `CP5` / `CP6`
+4. Every file in *Files* that already exists, at the lines the plan cites
+
+### Do
+
+Follow `plans/unified-lazy-idiom.plan.md` § *Step 35* exactly. Delegate it to Cursor
+as **two** tasks: first the characterisation test (commit it), then the
+refactor. Where it and this
+section disagree, this section wins, and the correction is recorded in
+[Corrections to committed plans](#corrections-to-committed-plans).
+
+Write the step plan `plans/rate-children-fold.plan.md`: one line saying
+"Implements Step 35 of `unified-lazy-idiom.plan.md`", followed by every
+deviation and its reason.
+
+Notebook: `26-lazy-idiom-bridges.ipynb` section E, in the acceptance style: a
+*What to check* box per section, a titled Plotly plot or a displayed object, and
+no asserts (asserts live in `tests/`).
+
+Set the closed findings to `done` in {doc}`../evaluation/composability` in the
+same commit as the code, then run `pixi run composability-write`.
+
+Cut from: `main`. Merges into: `main`.
+
+### Sanity check
+
+The checker verifies these items, plus the checklist every step gets (see
+[Running a step with tiered workers](#running-a-step-with-tiered-workers)):
+
+- The characterisation commit precedes the refactor (`git log`), and its later
+  diff touches only lines marked `# fixed in step 35`.
+- The `tests/test_rate_dispatch.py` goldens are green.
+- `test_hoisting.py` and `test_rate_defer.py` are untouched.
+- `ForceOfInfection` has `__rate_stage__` returning `"step"`, so a
+  parameter-only FOI is never hoisted whole.
+- CX29 is `done`.
+
+### Exit checks
+
+The [standard checks](#exit-checks-every-step), plus `pixi run composability`.
+**User gate:** `26-lazy-idiom-bridges.ipynb` section E.
+
+### Handoff
+
+Set step 35 `done`, step 48 `next`. Phase L is finished. Record in step 28's
+*What the previous worker left you* which Phase L spellings notebook 25 may use,
+and the worker-tier tally for steps 31–35.
+
+---
+
+## Step 36 — `feat/stage-lattice`
+
+### Summary
+
+Stages become an ordered lattice `run < step < post` with one `join_stages`
+helper. A `"post"` stage is rejected in flow rates, initial populations and
+`eval_closed`. No post-solve nodes exist yet, so this is a pure widening. It
+lands on `feat/stage-lattice` and creates the Phase M gate notebook
+`27-unified-lazy-idiom.ipynb`, which holds the gate model in the old idioms.
+
+### Worker
+
+Implementer: **haiku** (Claude worker subagent). Checker: **sonnet**.
+Escalate per [Running a step with tiered workers](#running-a-step-with-tiered-workers).
+
+### Files
+
+`src/summer4/flows/stages.py`, `rates.py`, `compiled.py`,
+`docs/dev/run-stages.md`, `tests/test_stage_lattice.py` (new),
+`examples/notebooks/27-unified-lazy-idiom.ipynb` (new),
+`plans/stage-lattice.plan.md` (new).
+
+### Read first
+
+1. `AGENTS.md`
+2. `plans/unified-lazy-idiom.plan.md`: *Execution model*, then § *Step 36*
+3. {doc}`../evaluation/composability`: rows `CX30`–`CX34` and packages `CP5` /
+   `CP6`
+4. Every file in *Files* that already exists, at the lines the plan cites
+
+### Do
+
+Follow `plans/unified-lazy-idiom.plan.md` § *Step 36* exactly. Where it and this
+section disagree, this section wins, and the correction is recorded in
+[Corrections to committed plans](#corrections-to-committed-plans).
+
+Write the step plan `plans/stage-lattice.plan.md`: one line saying "Implements
+Step 36 of `unified-lazy-idiom.plan.md`", followed by every deviation and its
+reason.
+
+Notebook: `27-unified-lazy-idiom.ipynb` section A (new notebook), in the
+acceptance style: a *What to check* box per section, a titled Plotly plot or a
+displayed object, and no asserts (asserts live in `tests/`).
+
+Cut from: `main`. Merges into: `main`.
+
+### Sanity check
+
+The checker verifies these items, plus the checklist every step gets (see
+[Running a step with tiered workers](#running-a-step-with-tiered-workers)):
+
+- No `"step" if ... else "run"`-style binary join remains in `stages.py` or
+  `rates.py`.
+- The hoist conditions (`== "run"`) and the `!= "run"` checks in `eval_closed`
+  and `initial.py` are unchanged.
+- The `hoist=False` equivalence tests are green.
+
+### Exit checks
+
+The [standard checks](#exit-checks-every-step), plus `pixi run composability`.
+**User gate:** `27-unified-lazy-idiom.ipynb` section A (new notebook).
+
+### Handoff
+
+Set step 36 `done`, step 37 `next`.
+
+---
+
+## Step 37 — `feat/post-stage-nodes`
+
+### Summary
+
+Post-solve quantities become `RateOps` nodes: `Saved(quantity)`,
+`OutputRef(name)` and `PostOp(method, arg, ...)`. They live in the new module
+`summer4.results.expr`, with an `eval_post` evaluator proven at parity with
+`OutputSet.evaluate`. `OutputSet` itself is not switched yet. It lands on
+`feat/post-stage-nodes`.
+
+### Worker
+
+Implementer: **sonnet** (Claude worker subagent).
+Checker: **opus**. Escalate per [Running a step with tiered
+workers](#running-a-step-with-tiered-workers).
+
+### Files
+
+`src/summer4/results/expr.py` (new), `src/summer4/results/outputset.py` (import
+`_CALLS` only), `tests/test_post_nodes.py` (new), notebook 27,
+`plans/post-stage-nodes.plan.md` (new).
+
+### Read first
+
+1. `AGENTS.md`
+2. `plans/unified-lazy-idiom.plan.md`: *Execution model*, then § *Step 37*
+3. {doc}`../evaluation/composability`: rows `CX30`–`CX34` and packages `CP5` /
+   `CP6`
+4. Every file in *Files* that already exists, at the lines the plan cites
+
+### Do
+
+Follow `plans/unified-lazy-idiom.plan.md` § *Step 37* exactly. Where it and this
+section disagree, this section wins, and the correction is recorded in
+[Corrections to committed plans](#corrections-to-committed-plans).
+
+Write the step plan `plans/post-stage-nodes.plan.md`: one line saying
+"Implements Step 37 of `unified-lazy-idiom.plan.md`", followed by every
+deviation and its reason.
+
+Notebook: `27-unified-lazy-idiom.ipynb`: a short section showing the same output
+evaluated both ways, in the acceptance style: a *What to check* box per section,
+a titled Plotly plot or a displayed object, and no asserts (asserts live in
+`tests/`).
+
+Cut from: `main`. Merges into: `main`.
+
+### Sanity check
+
+The checker verifies these items, plus the checklist every step gets (see
+[Running a step with tiered workers](#running-a-step-with-tiered-workers)):
+
+- The parity table covers every `OutputExpr` kind: leaf, ref, const, param,
+  unary, binary, call, defer.
+- `outputset.py` behaviour is unchanged.
+- `python -c "import summer4.results.expr"` runs in a fresh interpreter (no
+  import cycle).
+
+### Exit checks
+
+The [standard checks](#exit-checks-every-step), plus `pixi run composability`.
+**User gate:** `27-unified-lazy-idiom.ipynb`: a short section showing the same
+output evaluated both ways.
+
+### Handoff
+
+Set step 37 `done`, step 38 `next`.
+
+---
+
+## Step 38 — `feat/outputset-on-rate-nodes`
+
+### Summary
+
+`OutputSet` stores and evaluates `RateOps` and `OutputExpr` is deleted, leaving
+one expression language. Post-op methods (`total`, `rolling`, ...) live on
+`RateOps` and refuse a non-post receiver. `Param("x")["total"]` is the path
+escape for the nine reserved names. Save specs dispatch `np.*`. It lands on
+`feat/outputset-on-rate-nodes` and closes `CX30`.
+
+### Worker
+
+Implementer: **sonnet** (Claude worker subagent).
+Checker: **opus**. Escalate per [Running a step with tiered
+workers](#running-a-step-with-tiered-workers).
+
+### Files
+
+`src/summer4/flows/rates.py`, `algebra.py`, `src/summer4/results/outputset.py`,
+`plan.py`, `expr.py`, `src/summer4/epi/calibration/model.py`,
+`posterior_runs.py`, notebooks 06, 18, 24, 25, 26, 27,
+`docs/textbook/20-calibration.ipynb`, tests,
+`plans/outputset-on-rate-nodes.plan.md` (new).
+
+### Read first
+
+1. `AGENTS.md`
+2. `plans/unified-lazy-idiom.plan.md`: *Execution model*, then § *Step 38*
+3. {doc}`../evaluation/composability`: rows `CX30` and packages `CP5` / `CP6`
+4. Every file in *Files* that already exists, at the lines the plan cites
+
+### Do
+
+Follow `plans/unified-lazy-idiom.plan.md` § *Step 38* exactly. Where it and this
+section disagree, this section wins, and the correction is recorded in
+[Corrections to committed plans](#corrections-to-committed-plans).
+
+Write the step plan `plans/outputset-on-rate-nodes.plan.md`: one line saying
+"Implements Step 38 of `unified-lazy-idiom.plan.md`", followed by every
+deviation and its reason.
+
+Notebook: `27-unified-lazy-idiom.ipynb` section B, in the acceptance style: a
+*What to check* box per section, a titled Plotly plot or a displayed object, and
+no asserts (asserts live in `tests/`).
+
+Set the closed findings to `done` in {doc}`../evaluation/composability` in the
+same commit as the code, then run `pixi run composability-write`.
+
+Cut from: `main`. Merges into: `main`.
+
+### Sanity check
+
+The checker verifies these items, plus the checklist every step gets (see
+[Running a step with tiered workers](#running-a-step-with-tiered-workers)):
+
+- `grep -rnw OutputExpr src tests examples docs --exclude-dir=_build` matches
+  only `CHANGELOG.md` and `docs/releases/`.
+- In `tests/`, only the node-representation assertions at
+  `test_output_set.py:31, 135-137` changed.
+- `mypy --strict src/summer4` is green.
+- `Time().rolling(7)` raises, and `list(Param("a"))` raises rather than hanging.
+- CX30 is `done`.
+
+### Exit checks
+
+The [standard checks](#exit-checks-every-step), plus `pixi run composability`.
+**User gate:** `27-unified-lazy-idiom.ipynb` section B.
+
+### Handoff
+
+Set step 38 `done`, step 39 `next`.
+
+---
+
+## Step 39 — `feat/shared-nodes-and-fields`
+
+### Summary
+
+Two additions:
+
+- A sub-expression object used by several flows is evaluated once per
+  vector-field call, through a per-call memo.
+- `field_refs(expr, Schema)` reads fields of a structured `defer` result with
+  typed access, using the new `Item`, `StateArray()` and `Params()` nodes.
+
+Together they let a new-idiom model replace `derived_fn` and keep parameter
+hoisting. It lands on `feat/shared-nodes-and-fields`.
+
+### Worker
+
+Implementer: **sonnet** (Claude worker subagent).
+Checker: **opus**. Escalate per [Running a step with tiered
+workers](#running-a-step-with-tiered-workers).
+
+### Files
+
+`src/summer4/flows/rates.py`, `compiled.py`, `stages.py`, `flows/__init__.py`,
+`src/summer4/__init__.py`, `tests/test_shared_nodes.py` (new), notebook 27,
+`plans/shared-nodes-and-fields.plan.md` (new).
+
+### Read first
+
+1. `AGENTS.md`
+2. `plans/unified-lazy-idiom.plan.md`: *Execution model*, then § *Step 39*
+3. {doc}`../evaluation/composability`: rows `CX30`–`CX34` and packages `CP5` /
+   `CP6`
+4. Every file in *Files* that already exists, at the lines the plan cites
+
+### Do
+
+Follow `plans/unified-lazy-idiom.plan.md` § *Step 39* exactly. Where it and this
+section disagree, this section wins, and the correction is recorded in
+[Corrections to committed plans](#corrections-to-committed-plans).
+
+Write the step plan `plans/shared-nodes-and-fields.plan.md`: one line saying
+"Implements Step 39 of `unified-lazy-idiom.plan.md`", followed by every
+deviation and its reason.
+
+Notebook: `27-unified-lazy-idiom.ipynb` section C, in the acceptance style: a
+*What to check* box per section, a titled Plotly plot or a displayed object, and
+no asserts (asserts live in `tests/`).
+
+Cut from: `main`. Merges into: `main`.
+
+### Sanity check
+
+The checker verifies these items, plus the checklist every step gets (see
+[Running a step with tiered workers](#running-a-step-with-tiered-workers)):
+
+- The memo never bypasses a hoist slot.
+- The jaxpr `sin`-count test is present and asserts exactly one equation.
+- `Params()` contributes no `_field_paths`.
+- The `hoist=False` equivalence tests are green.
+- The new-idiom equivalence test matches the `derived_fn` model for `hoist` on
+  and off.
+
+### Exit checks
+
+The [standard checks](#exit-checks-every-step), plus `pixi run composability`.
+**User gate:** `27-unified-lazy-idiom.ipynb` section C.
+
+### Handoff
+
+Set step 39 `done`, step 40 `next`.
+
+---
+
+## Step 40 — `feat/save-expressions`
+
+**Landed:** feat/save-expressions, 2026-11-19 (PR pending); standalone, see the corrections table (*Steps 36–41*).
+
+### Summary
+
+`outputs["foi"] = <step-stage expression>` is saved during the solve, through a
+`SavedExpr` quantity and `SaveContext.evaluate`. `SaveFn` and `ComputedValue`
+are deprecated. It lands on `feat/save-expressions` and closes `CX32`.
+
+### Worker
+
+Implementer: **sonnet** (Claude worker subagent).
+Checker: **opus**. Escalate per [Running a step with tiered
+workers](#running-a-step-with-tiered-workers).
+
+### Files
+
+`src/summer4/results/plan.py`, `eval.py`, `outputset.py`, `expr.py`,
+`src/summer4/flows/compiled.py`, tests, notebook 27,
+`plans/save-expressions.plan.md` (new).
+
+### Read first
+
+1. `AGENTS.md`
+2. `plans/unified-lazy-idiom.plan.md`: *Execution model*, then § *Step 40*
+3. {doc}`../evaluation/composability`: rows `CX32` and packages `CP5` / `CP6`
+4. Every file in *Files* that already exists, at the lines the plan cites
+
+### Do
+
+Follow `plans/unified-lazy-idiom.plan.md` § *Step 40* exactly. Where it and this
+section disagree, this section wins, and the correction is recorded in
+[Corrections to committed plans](#corrections-to-committed-plans).
+
+Write the step plan `plans/save-expressions.plan.md`: one line saying
+"Implements Step 40 of `unified-lazy-idiom.plan.md`", followed by every
+deviation and its reason.
+
+Notebook: `27-unified-lazy-idiom.ipynb` section D, in the acceptance style: a
+*What to check* box per section, a titled Plotly plot or a displayed object, and
+no asserts (asserts live in `tests/`).
+
+Set the closed findings to `done` in {doc}`../evaluation/composability` in the
+same commit as the code, then run `pixi run composability-write`.
+
+Cut from: `main`. Merges into: `main`.
+
+### Sanity check
+
+The checker verifies these items, plus the checklist every step gets (see
+[Running a step with tiered workers](#running-a-step-with-tiered-workers)):
+
+- Both solver backends (Euler, Diffrax) are tested.
+- `SavePlan.flow_reads()` covers `SavedExpr`.
+- The deprecation warnings name the replacement.
+- Warning filters are per-file marks, not a global `pyproject.toml` entry.
+- CX32 is `done`.
+
+### Exit checks
+
+The [standard checks](#exit-checks-every-step), plus `pixi run composability`.
+**User gate:** `27-unified-lazy-idiom.ipynb` section D.
+
+### Handoff
+
+Set step 40 `done`, step 41 `next`.
+
+**Done (2026-11-19), standalone with step 41 on `feat/save-expressions`.** See the corrections
+table (*Steps 36–41*) and `plans/save-expressions.plan.md` Part C: `SavedExpr(expr, over=)`,
+`SaveContext.evaluate` sharing the vector field's memo, `over` inferred in `expand`, lifting in
+`OutputSet._coerce` and `outputs[name] = expr`. `SaveFn` and `ComputedValue` are deleted. User
+gate: `examples/notebooks/40-save-expressions.ipynb` sections A–C.
+
+---
+
+## Step 41 — `feat/derived-fn-deprecation`
+
+**Landed:** feat/save-expressions, 2026-11-19 (PR pending); standalone, see the corrections table (*Steps 36–41*).
+
+### Summary
+
+`compile(derived_fn=...)` and `derived_refs` are deprecated in favour of
+`field_refs(defer(...))`, so any model in the new idiom gets parameter hoisting
+back. `derived_fn` models keep today's exact behaviour, R3 included, until step
+45 removes them. It lands on `feat/derived-fn-deprecation` and closes `CX31`.
+
+### Worker
+
+Implementer: **sonnet** (Claude worker subagent).
+Checker: **opus**. Escalate per [Running a step with tiered
+workers](#running-a-step-with-tiered-workers).
+
+### Files
+
+`src/summer4/flows/compiled.py`, `stages.py`, `rates.py`,
+`docs/dev/run-stages.md`, `docs/dev/rate-expressions.md`,
+`futureplans/derived-fn-blocks-hoisting.md`, tests, notebook 27,
+`plans/derived-fn-deprecation.plan.md` (new).
+
+### Read first
+
+1. `AGENTS.md`
+2. `plans/unified-lazy-idiom.plan.md`: *Execution model*, then § *Step 41*
+3. {doc}`../evaluation/composability`: rows `CX31` and packages `CP5` / `CP6`
+4. Every file in *Files* that already exists, at the lines the plan cites
+
+### Do
+
+Follow `plans/unified-lazy-idiom.plan.md` § *Step 41* exactly. Where it and this
+section disagree, this section wins, and the correction is recorded in
+[Corrections to committed plans](#corrections-to-committed-plans).
+
+Write the step plan `plans/derived-fn-deprecation.plan.md`: one line saying
+"Implements Step 41 of `unified-lazy-idiom.plan.md`", followed by every
+deviation and its reason.
+
+Notebook: `27-unified-lazy-idiom.ipynb` section E, in the acceptance style: a
+*What to check* box per section, a titled Plotly plot or a displayed object, and
+no asserts (asserts live in `tests/`).
+
+Set the closed findings to `done` in {doc}`../evaluation/composability` in the
+same commit as the code, then run `pixi run composability-write`.
+
+Cut from: `main`. Merges into: `main`.
+
+### Sanity check
+
+The checker verifies these items, plus the checklist every step gets (see
+[Running a step with tiered workers](#running-a-step-with-tiered-workers)):
+
+- No `derived_fn` model's numbers or hoist table changed, and existing tests are
+  untouched apart from warning marks.
+- The hoisting gain for new-idiom models is asserted by a test.
+- CX31 is `done`.
+
+### Exit checks
+
+The [standard checks](#exit-checks-every-step), plus `pixi run composability`.
+**User gate:** `27-unified-lazy-idiom.ipynb` section E.
+
+### Handoff
+
+Set step 41 `done`, step 42 `next`.
+
+**Done (2026-11-19), standalone with step 40 on `feat/save-expressions`.** Plan Parts A and B:
+the per-call memo, `Params()`, `StateArray()`, `Item`, `field_refs`; `compile(derived_fn=)`,
+`derived_refs`, `computed_paths`, rule R3 and `params_are_static` are deleted and every caller
+migrated (`derived_refs(S)` for typed parameters is `field_refs(Params(), S)`, the same
+`FieldRef`s). The `EVERYTHING` plan no longer saves parameter paths. User gate:
+`examples/notebooks/40-save-expressions.ipynb` sections D–E. `futureplans/derived-fn-blocks-hoisting.md`
+is marked done.
+
+---
+
+## Step 42 — `feat/callable-doors`
+
+### Summary
+
+The last parameter-blind callable doors take rate-expression arguments:
+
+- InitialPopulation callables are deprecated in favour of `defer(f)(Params())`.
+- `ForceOfInfection(kind=custom_kind(fn, Param("k")))` lets a custom FOI shape
+  learn parameters.
+
+`Transform` stays (see the plan for why). It lands on `feat/callable-doors` and
+closes `CX33` and `CX11`.
+
+### Worker
+
+Implementer: **sonnet** (Claude worker subagent).
+Checker: **opus**. Escalate per [Running a step with tiered
+workers](#running-a-step-with-tiered-workers).
+
+### Files
+
+`src/summer4/flows/initial.py`, `src/summer4/epi/infection.py`,
+`src/summer4/epi/__init__.py`, `src/summer4/flows/rates.py` (Transform docstring
+only), `docs/cookbook/01-custom-rates.ipynb`, tests, notebook 27,
+`plans/callable-doors.plan.md` (new).
+
+### Read first
+
+1. `AGENTS.md`
+2. `plans/unified-lazy-idiom.plan.md`: *Execution model*, then § *Step 42*
+3. {doc}`../evaluation/composability`: rows `CX33`, `CX11` and packages `CP5` /
+   `CP6`
+4. Every file in *Files* that already exists, at the lines the plan cites
+
+### Do
+
+Follow `plans/unified-lazy-idiom.plan.md` § *Step 42* exactly. Where it and this
+section disagree, this section wins, and the correction is recorded in
+[Corrections to committed plans](#corrections-to-committed-plans).
+
+Write the step plan `plans/callable-doors.plan.md`: one line saying "Implements
+Step 42 of `unified-lazy-idiom.plan.md`", followed by every deviation and its
+reason.
+
+Notebook: `27-unified-lazy-idiom.ipynb` section F, in the acceptance style: a
+*What to check* box per section, a titled Plotly plot or a displayed object, and
+no asserts (asserts live in `tests/`).
+
+Set the closed findings to `done` in {doc}`../evaluation/composability` in the
+same commit as the code, then run `pixi run composability-write`.
+
+Cut from: `main`. Merges into: `main`.
+
+### Sanity check
+
+The checker verifies these items, plus the checklist every step gets (see
+[Running a step with tiered workers](#running-a-step-with-tiered-workers)):
+
+- Both replacements have equality tests against the old door.
+- Transform's behaviour is unchanged (its tests are untouched).
+- A `Param` inside `custom_kind` hoists and has a finite gradient.
+- CX33 and CX11 are `done`.
+
+### Exit checks
+
+The [standard checks](#exit-checks-every-step), plus `pixi run composability`.
+**User gate:** `27-unified-lazy-idiom.ipynb` section F.
+
+### Handoff
+
+Set step 42 `done`, step 43 `next`.
+
+---
+
+## Step 43 — `feat/typed-stages`
+
+### Summary
+
+The stage becomes a type parameter, `RateOps[Run | Step | Post]`. mypy then
+rejects a post-solve expression in a rate slot, `Time()` in an initial
+population, and a step-stage likelihood scale. This answers the
+type-expressibility question: more is typed after unification than before. The
+step opens with a go/no-go spike. It lands on `feat/typed-stages` and closes
+`CX34`.
+
+### Worker
+
+Implementer: **sonnet** (Claude worker subagent; was opus under Cursor, and there is no
+opus implementer). Checker: **opus**. Escalate per [Running a step with tiered
+workers](#running-a-step-with-tiered-workers).
+
+### Files
+
+`src/summer4/flows/stages.py`, `rates.py`, `compiled.py`, `initial.py`,
+`edges.py`, `src/summer4/epi/infection.py`, `mixing.py`,
+`calibration/likelihoods.py`, `src/summer4/results/expr.py`, `outputset.py`,
+`tests/test_typed_stages.py` (new), `tests/typing/` (new), `tests/conftest.py`,
+`scripts/spikes/typed_stage_spike.py` (new), notebook 27,
+`plans/typed-stages.plan.md` (new).
+
+### Read first
+
+1. `AGENTS.md`
+2. `plans/unified-lazy-idiom.plan.md`: *Execution model*, then § *Step 43*
+3. {doc}`../evaluation/composability`: rows `CX34` and packages `CP5` / `CP6`
+4. Every file in *Files* that already exists, at the lines the plan cites
+
+### Do
+
+Follow `plans/unified-lazy-idiom.plan.md` § *Step 43* exactly. Where it and this
+section disagree, this section wins, and the correction is recorded in
+[Corrections to committed plans](#corrections-to-committed-plans).
+
+Write the step plan `plans/typed-stages.plan.md`: one line saying "Implements
+Step 43 of `unified-lazy-idiom.plan.md`", followed by every deviation and its
+reason.
+
+Notebook: `27-unified-lazy-idiom.ipynb` section G, in the acceptance style: a
+*What to check* box per section, a titled Plotly plot or a displayed object, and
+no asserts (asserts live in `tests/`).
+
+Set the closed findings to `done` in {doc}`../evaluation/composability` in the
+same commit as the code, then run `pixi run composability-write`.
+
+Cut from: `main`. Merges into: `main`.
+
+### Sanity check
+
+The checker verifies these items, plus the checklist every step gets (see
+[Running a step with tiered workers](#running-a-step-with-tiered-workers)):
+
+- The spike's go/no-go result is recorded in the step plan.
+- `mypy --strict src/summer4` is green.
+- The `tests/typing/` snippets cover all three rejections and one acceptance per
+  slot.
+- No `cast` was added outside `field_refs` and `derived_refs`.
+- CX34 is `done`.
+
+### Exit checks
+
+The [standard checks](#exit-checks-every-step), plus `pixi run composability`.
+**User gate:** `27-unified-lazy-idiom.ipynb` section G.
+
+### Handoff
+
+Set step 43 `done`, step 44 `next`.
+
+---
+
+## Step 44 — `docs/unified-lazy-idiom`
+
+### Summary
+
+The design docs, the summer2 migration table and the custom-rates cookbook
+describe the one idiom. `rate-expressions.md` § *Could we have a better compute
+graph?* becomes *The unified idiom*, and notebook 27 becomes the finished Phase
+M user gate. It lands on `docs/unified-lazy-idiom` and finishes Phase M.
+
+### Worker
+
+Implementer: **sonnet** (Claude worker subagent).
+Checker: **opus**. Escalate per [Running a step with tiered
+workers](#running-a-step-with-tiered-workers).
+
+### Files
+
+`docs/dev/rate-expressions.md`, `docs/dev/run-stages.md`,
+`docs/user/07-from-summer2.md`, `docs/cookbook/01-custom-rates.ipynb`,
+`examples/notebooks/27-unified-lazy-idiom.ipynb`.
+
+### Read first
+
+1. `AGENTS.md`
+2. `plans/unified-lazy-idiom.plan.md`: *Execution model*, then § *Step 44*
+3. {doc}`../evaluation/composability`: rows `CX30`–`CX34` and packages `CP5` /
+   `CP6`
+4. Every file in *Files* that already exists, at the lines the plan cites
+
+### Do
+
+Follow `plans/unified-lazy-idiom.plan.md` § *Step 44* exactly. Where it and this
+section disagree, this section wins, and the correction is recorded in
+[Corrections to committed plans](#corrections-to-committed-plans).
+
+Notebook: `27-unified-lazy-idiom.ipynb` (final pass), in the acceptance style: a
+*What to check* box per section, a titled Plotly plot or a displayed object, and
+no asserts (asserts live in `tests/`).
+
+Cut from: `main`. Merges into: `main`.
+
+### Sanity check
+
+The checker verifies these items, plus the checklist every step gets (see
+[Running a step with tiered workers](#running-a-step-with-tiered-workers)):
+
+- No present-tense description of unlanded behaviour.
+- Every deprecated door named in the docs names its replacement.
+- `pixi run -e docs docs-strict` is green.
+
+### Exit checks
+
+The [standard checks](#exit-checks-every-step), plus `pixi run composability`.
+**User gate:** `27-unified-lazy-idiom.ipynb` (final pass).
+
+### Handoff
+
+Set step 44 `done`, step 16 `next`. Phase M is finished; Track G resumes. Step
+45 was absorbed by steps 40–42 (see step 48).
+
+---
+
+## Step 45 — `chore/remove-deprecated-doors`
+
+**Landed:** nothing to land. Absorbed into steps 40–42 on 2026-10-30 (user decision recorded in
+`plans/clean-surface.plan.md`): each Phase M step deletes its door outright when its replacement
+lands. The text below is kept as history.
+
+### Summary
+
+This step is **blocked until a release has been cut after step 44.** It removes
+every door in `futureplans/deprecated-lazy-doors-removal.md`:
+
+- `derived_fn`, `derived_refs`, R3 and the `params_are_static` keyword;
+- `SaveFn`;
+- `ComputedValue`;
+- InitialPopulation callables;
+- bare-callable FOI `kind`.
+
+It also migrates the remaining callers and deletes the warning marks. It lands
+on `chore/remove-deprecated-doors`.
+
+### Worker
+
+Implementer: **haiku** (Claude worker subagent). Checker: **sonnet**.
+Escalate per [Running a step with tiered workers](#running-a-step-with-tiered-workers).
+
+### Files
+
+Everything named in `futureplans/deprecated-lazy-doors-removal.md`.
+
+### Read first
+
+1. `AGENTS.md`
+2. `plans/unified-lazy-idiom.plan.md`: *Execution model*, then § *Step 45*
+3. {doc}`../evaluation/composability`: rows `CX30`–`CX34` and packages `CP5` /
+   `CP6`
+4. Every file in *Files* that already exists, at the lines the plan cites
+
+### Do
+
+Follow `plans/unified-lazy-idiom.plan.md` § *Step 45* exactly. Where it and this
+section disagree, this section wins, and the correction is recorded in
+[Corrections to committed plans](#corrections-to-committed-plans).
+
+Write the step plan `plans/remove-deprecated-doors.plan.md`: one line saying
+"Implements Step 45 of `unified-lazy-idiom.plan.md`", followed by every
+deviation and its reason.
+
+Notebook: `27-unified-lazy-idiom.ipynb`: old-idiom sections become text-only
+"before" cells, in the acceptance style: a *What to check* box per section, a
+titled Plotly plot or a displayed object, and no asserts (asserts live in
+`tests/`).
+
+Cut from: `main`. Merges into: `main`.
+
+### Sanity check
+
+The checker verifies these items, plus the checklist every step gets (see
+[Running a step with tiered workers](#running-a-step-with-tiered-workers)):
+
+- The inventory is fully removed.
+- No `filterwarnings` marks for summer4 deprecations remain.
+- The release notes list each removal with its replacement.
+- `pixi run coverage` is green.
+
+### Exit checks
+
+The [standard checks](#exit-checks-every-step), plus `pixi run composability`.
+**User gate:** `27-unified-lazy-idiom.ipynb`: old-idiom sections become
+text-only "before" cells.
+
+### Handoff
+
+Set step 45 `done`. The lazy-idiom unification is complete; record the final
+tally of worker tiers across steps 31–45.
+
+---
+
+## Step 46 — `feat/calib-posterior-protocol`
+
+**Landed:** feat/calib-posterior-protocol, PR #60, 2026-10-19.
+
+**Worker:** Cursor composer-2.5 (substituted for sonnet: Cursor's Claude models were over their usage limit until 2026-10-26; the user chose a Cursor built-in model); checker opus; attempts 1 implementation plus 5 follow-ups in the same chat after two opus checks (first FAIL, second PASS) (composer-2.5); receipts 20261019-114102, 20261019-114109, 20261019-114220, 20261019-114245, 20261019-114314, 20261019-120013, 20261019-121511, 20261019-122403, 20261019-123142, 20261019-130405, 20261019-131541.
+
+**Pin:** tbcore NH4 and tb-nh-joint-calibration NH5 pin this PR's merge commit on `main`. Deviations from plan §4 are in `plans/calib-posterior-protocol.plan.md`.
+
+### Summary
+
+The calibration workflow stages (`wf.lhs`, `wf.prior_draws`, `wf.evaluate`,
+`Candidates`, `wf.optimize`, `wf.run_mcmc` and `MCMCRun.candidates`) accept any
+`Posterior`, not only a `BayesianModel`. `NumpyroPosterior` wraps a hand-written
+numpyro model (hierarchical latents, two likelihoods, shared sites);
+`BayesianModel.log_likelihood` lets such a model score a compiled model's
+targets; `NumpyroPrior` wraps a bare numpyro distribution; `init_point` and
+`postprocess_fn` are public. It is step NH2 of the joint TB natural-history
+calibration, lands on `feat/calib-posterior-protocol`, closes `CX21`, `CX22`
+and `CX35`, and ships `28-calibration-custom-posterior.ipynb`.
+
+### What the previous worker left you
+
+- **This step was inserted on 2026-10-19** for
+  `monash-emu/tb-nh-joint-calibration` (step NH2 of its plan, copied here as
+  `plans/tb-nh-joint-calibration.plan.md`; its runbook is that repo's
+  `docs/roadmap.md`). tbcore's NH4 and that repo's NH5 pin the commit this
+  step lands.
+- It runs beside Phase L and does not move *Current position*.
+- Notebooks 25–27 are reserved by steps 28, 31 and 44, so the gate notebook is
+  `28-calibration-custom-posterior.ipynb`.
+
+### Worker
+
+Design spike: **opus** (the orchestrator), committed as
+`plans/calib-posterior-protocol.plan.md` before delegating. Implementer:
+**sonnet**, delegated to Cursor (`--model claude-sonnet-5-5-high`). Checker:
+**opus**. Escalate per
+[Running a step with tiered workers](#running-a-step-with-tiered-workers).
+
+### Files
+
+`src/summer4/epi/calibration/{__init__.py,model.py,priors.py,posterior.py}`,
+`src/summer4/epi/calibration/workflow/*.py`, `tests/test_calib_posterior.py`
+(new), `tests/test_epi_calibration.py`,
+`examples/notebooks/28-calibration-custom-posterior.ipynb` (new),
+`docs/evaluation/composability.md`, `plans/calib-posterior-protocol.plan.md`
+(new step plan).
+
+### Read first
+
+1. `AGENTS.md` (§ *Composability is a design goal*)
+2. `plans/tb-nh-joint-calibration.plan.md` §4 and §5 *NH2*
+3. `plans/calib-posterior-protocol.plan.md` (the design spike; it wins over §4
+   where they differ)
+4. {doc}`../evaluation/composability`: rows `CX20`–`CX22`, `CX35`, package `CP3`
+5. `src/summer4/epi/calibration/model.py`, `priors.py`, `workflow/*.py`
+
+### Do
+
+Follow the design spike. Add `CX35` to the composability survey (package
+`CP3`) in this branch's first commit. Replace the untyped `bm` parameter of
+every workflow stage with `post: Posterior` wherever only the protocol's
+members are read; `posterior_runs` keeps `BayesianModel`. Write the §4
+equivalence test. Ship the gate notebook as an acceptance page: an SIR whose
+main data leave a ridge between infection and recovery rates, resolved by
+partially pooled "historical outbreaks" that share the recovery rate.
+
+Set `CX21`, `CX22` and `CX35` to `done` in the same commit as the code, then
+run `pixi run composability-write`.
+
+Cut from: `main`. Merges into: `main`.
+
+### Sanity check
+
+The checker verifies these items, plus the checklist every step gets (see
+[Running a step with tiered workers](#running-a-step-with-tiered-workers)):
+
+- The equivalence test passes: `NumpyroPosterior(bm.numpyro_model())` and `bm`
+  agree on `log_density`, `potential_fn`, `constrain` and `unconstrain` at
+  random points to 1e-10, and give the same `wf.lhs` and `wf.optimize` results
+  for the same seed.
+- `mypy --strict` on `src/summer4` is clean.
+- No workflow function annotates `bm: BayesianModel` (or an untyped `bm`)
+  unless it reads `compiled`, `outputs` or `targets`.
+- `NumpyroPosterior` is tested on a model with a `plate` and a non-centred
+  latent, including `wf.lhs` falling back to prior predictive draws for the
+  plate site.
+
+### Exit checks
+
+The [standard checks](#exit-checks-every-step), plus `pixi run composability`
+and `pixi run -e docs docs-strict`.
+**User gate:** `28-calibration-custom-posterior.ipynb`.
+
+### Handoff
+
+Set step 46 `done`. Leave *Current position* on the Phase L step that is
+current (on `main` when this step was cut: step 31 `next`). Step 47 was
+inserted after this step on 2026-10-20 and, like it, leaves step 31 current (in the landing
+order only: step 47 `next`). Record the commit
+tbcore and `tb-nh-joint-calibration` pin in the PR body and in that repo's NH2
+handoff, not here.
+
+---
+
+## Step 47 — `feat/nuts-tuning`
+
+**Landed:** feat/nuts-tuning, PR #61, 2026-10-20.
+
+### Summary
+
+A domain-neutral workflow stage that picks NUTS hyperparameters for any
+`Posterior` from short pilot runs seeded by `Candidates.init_params`: mass
+matrix (diagonal, dense from identity, dense or diagonal primed with a Laplace
+metric, Laplace fixed), `max_tree_depth`, `target_accept_prob`, initial step
+size and warm-up length (`warmup_until`'s doubling rounds). Each pilot is
+scored by effective draws per gradient evaluation and per wall second, with
+warm-up cost reported separately, and ranked by the cost of reaching a stated
+target ESS. It ships `wf.laplace_metric`, `wf.time_gradient`, `wf.NutsSetting`,
+`wf.pilot`, `wf.NutsTuning` and `wf.tune_nuts` on `feat/nuts-tuning`, closes
+`CX36`–`CX38` (`sample_until(extra_fields=)`, worst-element R-hat and ESS,
+`warmup_until(inverse_mass_matrix=, carry_metric=, on_round=)`) and ships
+`29-calibration-nuts-tuning.ipynb`.
+
+### What the previous worker left you
+
+- **This step was inserted on 2026-10-20** at the request of the TB
+  natural-history joint calibration (tbcore NH4): there, dense warm-up from an
+  identity metric took 54 minutes against 5 for diagonal, and then sampled
+  twice as fast. The stage makes that trade-off measurable for any model.
+- It runs beside Phase L and does not move *Current position*.
+- Notebooks 25–27 are reserved by steps 28, 31 and 44 and 28 is taken, so the
+  gate notebook is `29-calibration-nuts-tuning.ipynb`.
+
+### Worker
+
+Design spike and implementation: **opus** (one Claude Code session, at the
+user's request from the NH4 session), committed as `plans/nuts-tuning.plan.md`
+before the code.
+
+**Done (2026-10-20):** deviations from the plan are in the plan's own
+*Deviations found while building* table: ranking defaults to gradient cost,
+pilots use `wf.PILOT_WARMUP_RULE`, a `warmup_steps_mean` column was added, and
+each sampling chunk still recompiles numpyro's loop
+(`futureplans/mcmc-chunk-recompile.md`), so `ess_per_second` understates a
+long run for a cheap model. Two notes were written:
+`futureplans/nuts-metric-from-draws.md` (warm up from a previous run's draws)
+and `futureplans/candidates-to-frame-plate-sites.md` (`Candidates.to_frame`
+fails on plate sites).
+
+### Files
+
+`src/summer4/epi/calibration/workflow/{__init__.py,mcmc.py,warmup.py,tune.py}`,
+`tests/test_calib_workflow_mcmc.py`, `tests/test_calib_workflow_tune.py` (new),
+`tests/gate_nuts_tuning.py` (new),
+`examples/notebooks/29-calibration-nuts-tuning.ipynb` (new),
+`docs/evaluation/composability.md`, `plans/nuts-tuning.plan.md` (new),
+`futureplans/nuts-metric-from-draws.md` and
+`futureplans/candidates-to-frame-plate-sites.md` (new).
+
+### Read first
+
+1. `AGENTS.md` (§ *Composability is a design goal*)
+2. `plans/nuts-tuning.plan.md`
+3. {doc}`../evaluation/composability`: rows `CX25`, `CX36`–`CX38`, package `CP7`
+4. `src/summer4/epi/calibration/workflow/mcmc.py`, `warmup.py`
+
+### Do
+
+Follow the plan. Close the three gaps first (each with tests), then the tuning
+module. Keep `StopRule`'s default (mean over elements) so existing runs stop
+where they did. Set `CX36`–`CX38` to `done` in the same commit as the code,
+then run `pixi run composability-write`.
+
+Cut from: `main`. Merges into: `main`.
+
+### Sanity check
+
+- `extra_fields` survive `extend`; `StopRule(per_element=True)` refuses a
+  run whose plate site has one unconverged element.
+- `laplace_metric` recovers a known Gaussian covariance in `ravel_pytree`
+  order, for plate and scalar sites, and numpyro accepts it for dense and
+  diagonal kernels.
+- `tune_nuts` equals its documented expansion.
+- `mypy --strict` on `src/summer4` is clean.
+
+### Exit checks
+
+The [standard checks](#exit-checks-every-step), plus `pixi run composability`.
+**User gate:** `29-calibration-nuts-tuning.ipynb`.
+
+### Handoff
+
+Set step 47 `done`. Leave *Current position* on the Phase L step that is
+current (on `main` when this step was cut: step 31 `next`).
+
+---
+
+## Step 48 — `feat/clean-surface`
+
+**Landed:** feat/clean-surface, PR #72, 2026-10-30.
+
+**Worker:** Claude orchestrator (opus); implementers haiku (C1, C3, C7, C8) and sonnet (C2, C4, C5 ×3, C6); attempts 1 each. Checks by the orchestrator, not separate checker agents.
+
+### Summary
+
+A provisional clean surface, cut from `main` after PRs #69–#71. It removes every spelling that
+already has a working replacement (`sum_over`, `total()`, `FlowRef.sum()`, `Reduce(sum_over=)`,
+`cumulative()`, and the InitialPopulation callables if `defer(f)(Param(...))` reproduces them).
+It tags the doors that still lack a replacement (`derived_fn`, `derived_refs`, `SaveFn`,
+`ComputedValue`, bare-callable FOI `kind`) as legacy without changing them. It rebuilds the
+published docs from scratch in the unified idiom (eight guide pages, migrated textbook chapters,
+a reader-facing roadmap page) and publishes them to <https://monash-emu.github.io/summer4/>
+through a GitHub Actions workflow.
+
+### What the previous worker left you
+
+- Inserted on 2026-10-30, after #69 (float64 by default), #70 (`cumulative_integral` / `cumsum`)
+  and #71 (time-free outputs) merged. `main` was at `516d05f`.
+- The plan was written and accepted in one session before any of the gating PRs merged; its gate
+  table records them as merged.
+
+### Worker
+
+Orchestrator: Claude (opus). Implementers and checkers per the plan's steps C1–C8.
+
+### Read first
+
+1. `AGENTS.md`
+2. `plans/clean-surface.plan.md`, all of it
+3. `futureplans/README.md`
+
+### Do
+
+Follow `plans/clean-surface.plan.md` steps C0–C9, one commit each. Where it and this section
+disagree, this section wins.
+
+Cut from: `main`. Merges into: `main`.
+
+### Exit checks
+
+The [standard checks](#exit-checks-every-step), plus `pixi run composability` and
+`pytest tests/test_docs_idiom.py`. **User gate:** the built site, downloaded from the PR's `docs`
+CI artifact and read page by page (approved deviation: no new example notebook).
+
+### Handoff
+
+Set step 48 `done`, step 49 `next`. Record which removals C2 made, and the worker-tier tally.
+
+**Done (2026-10-30).**
+
+- **C2 removed every callable form.** It removed base values, per-trait weights (these were
+  already rejected) and whole-table weights. `defer` reproduced values and gradients for all three.
+- **Legacy tags.** `derived_fn`, `derived_refs`, `SaveFn`, `ComputedValue` and the bare-callable
+  FOI `kind` remain, tagged *Legacy* in their docstrings.
+- **Guide pages.**
+  - The guide lives in `docs/guide/01`–`08`.
+  - The summer2 ports are archived, unbuilt, under `docs/guide/_sources/`.
+  - The summer2 strain-stratification page is not in the guide, so ledger row
+    `examples/08-strain-stratification` is now `partial`.
+- **For step 28.**
+  - Its notebook may use the Phase L spellings and everything on the guide pages.
+  - Its user-facing plots also belong on a guide page or in the textbook, and must pass
+    `tests/test_docs_idiom.py`.
+- **Sharp edges.** `futureplans/guide-on-ramp-sharp-edges.md` lists 14 that the guide writers
+  hit. Step 40 should re-check guide page 03 (plotting a rate over time).
+- **Tooling.** The docs environment has no `nbconvert`; workers executed notebooks with
+  `nbclient`.
+- **On the mini.** `pixi` is at `/opt/homebrew/bin/pixi` and is not on the PATH that
+  `mini build` uses. Call it by its full path.
+
+---
+
+## Step 49 — `feat/runtime-defaults`
+
+**Landed:** feat/runtime-defaults, PR #75, 2026-11-11.
+
+**Worker:** Claude orchestrator (opus); implementers sonnet (R0, R2, R3, R4) and haiku (R1); attempts 1 each. The orchestrator moved `summer4/runtime.py` into a subpackage after R2 found it broke the taxonomy jax-free test. Checks by the orchestrator, not separate checker agents.
+
+### Summary
+
+summer4 sets up an accurate solver and every CPU core on import, with nothing for the user to
+configure:
+
+- `run()` defaults to Tsit5 with an adaptive `PIDController` (rtol `1e-6`, atol `1e-9`)
+  instead of fixed-step Euler.
+- On import, JAX gets one host device per CPU core.
+- MCMC chains run in parallel when the devices allow.
+
+Each default can be changed or turned off, through an environment variable or a public function,
+and `summer4.runtime_info()` reports what was set. A benchmark gate (R0) runs before any default
+changes. It lands on `feat/runtime-defaults` and is released as `0.3.0a2` straight after merge.
+
+### What the previous worker left you
+
+- **Euler:** the guide's predator–prey page needs `solver="dopri5"` with tight tolerances to
+  keep its orbit closed under the old default.
+- **Backend:** importing summer4, `summer4.epi` and `summer4.epi.calibration` does not
+  initialise JAX's backend (checked 2026-11-11), so an XLA flag set on import takes effect.
+- **On the mini:** `pixi` is `/opt/homebrew/bin/pixi`.
+
+### Worker
+
+Per step in the plan: haiku for R1, sonnet for R0, R2, R3 and R4, with a checker one tier up.
+
+### Read first
+
+1. `AGENTS.md`
+2. `plans/runtime-defaults.plan.md`, all of it
+3. `src/summer4/_precision/__init__.py`, `src/summer4/solvers/resolve.py`,
+   `src/summer4/flows/compiled.py` (`run`)
+
+### Do
+
+Follow `plans/runtime-defaults.plan.md`, steps R0–R5, one commit each. Stop at R0's gate if it
+trips, and ask the user.
+
+Cut from: `main`. Merges into: `main`.
+
+### Exit checks
+
+The [standard checks](#exit-checks-every-step), plus `pixi run composability`. **User gate:**
+`examples/notebooks/36-runtime-defaults.ipynb` and `docs/guide/10-runtime.md`.
+
+### Handoff
+
+(Re-sequenced 2026-11-17: step 50 `next` beside step 28. Step 50 was cut from `main` while
+step 28 was current and does not move *Current position*.)
+
+Set step 49 `done`, step 28 `next`. Record the R0 numbers, which tests were pinned to Euler, and
+the worker-tier tally. Then tag `v0.3.0a2`.
+
+**Done (2026-11-11).**
+
+- **R0 on the mini (12 cores).** The gate passed on every criterion.
+  - Time per run, default ÷ Euler: 0.030 (SIR), 0.032 (Lotka–Volterra) and 0.051 (TB-scale).
+  - Gradients cost 1.09× Euler's.
+  - Forcing 12 devices changed single runs by 0.98–1.02×.
+  - Parallel chains took 0.63× the time of vectorized ones.
+  - The numbers are in `benchmarks/results/runtime_defaults.json`.
+- **Tests and notebooks pinned to `solver="euler"`:**
+  - `test_float64_default`'s large-compartment test;
+  - `test_results::test_euler_fast_path_matches_final_euler`;
+  - notebook 04's step-count cell.
+- **One user-visible break.** A legacy `derived_fn` that concretises parameters with `float(...)`
+  fails under the adaptive default. It is recorded in the CHANGELOG and the release notes.
+- **NUTS-tuning pilots.** `workflow/tune.py` keeps `chain_method="vectorized"` on purpose, because
+  its pilots compare per-gradient cost. See `futureplans/euler-backend-slow.md`.
+- **For step 28.** Calibration runs now use Tsit5 and parallel chains by default. Its notebook
+  should not pin `solver="euler"` unless it needs fixed-step numbers.
+
+---
+
+## Step 50 — `feat/multi-model`
+
+**Landed:** feat/multi-model, PR #79, 2026-11-17.
+
+**Worker:** Claude sonnet; checker opus; attempts 1 (sonnet). The orchestrator (opus) fixed the gate afterwards (solver, MCMC start, centring, convergence assertion; plan *Deviations*). Guide page 11 by a second sonnet worker.
+
+### Summary
+
+Helpers for calibrating several models jointly, where models share local parameter names
+(each has a `recovery`) but need different, hierarchically related values. `BayesianModel` gains
+`check_params` and `log_likelihood(strict=True)` (no silent fallback to `fixed_params`),
+`sample_params(prefix, given=)` and `factor` (prefixed sites, given hierarchical or shared
+values), and `local_params` plus `posterior_runs(params_fn=)` (replay any member model from a
+joint posterior). It lands on `feat/multi-model`, closes `CX46`, `CX47` and `CX48` (package
+`CP9`), and ships `38-calibration-multi-model.ipynb`.
+
+### What the previous worker left you
+
+- **Inserted on 2026-11-17** from a design discussion about multi-model and hierarchical
+  calibration. It runs beside step 28 and does not move *Current position*.
+- The same branch moved the `latest` (current JAX) test environment from pull-request CI to a
+  nightly workflow (`.github/workflows/nightly.yml`), and added
+  `futureplans/hierarchical-centring-diagnostics.md` (funnel diagnostics, out of scope here).
+- The plan is the full implementation spec, with exact signatures, messages and tests.
+
+### Worker
+
+Spec: **opus** (the orchestrator), committed as `plans/multi-model-helpers.plan.md`.
+Implementer: **sonnet**. Checker: **opus**. Escalate per
+[Running a step with tiered workers](#running-a-step-with-tiered-workers).
+
+### Files
+
+`src/summer4/epi/calibration/{model.py,posterior_runs.py}`, `tests/test_calib_multi_model.py`
+(new), `tests/gate_multi_model.py` (new),
+`examples/notebooks/38-calibration-multi-model.ipynb` (new),
+`docs/evaluation/composability.md`, `CHANGELOG.md`, `plans/multi-model-helpers.plan.md`.
+
+### Read first
+
+1. `AGENTS.md` (§ *Composability is a design goal*, § *Feature acceptance bar*)
+2. `plans/multi-model-helpers.plan.md`, all of it
+3. {doc}`../evaluation/composability`: rows `CX35`, `CX46`–`CX48`, package `CP9`
+4. `src/summer4/epi/calibration/model.py`, `posterior.py`, `posterior_runs.py`
+5. `examples/notebooks/28-calibration-custom-posterior.ipynb` and
+   `tests/gate_custom_posterior.py` (the pattern the gate notebook follows)
+
+### Do
+
+Follow the plan. Set `CX46`, `CX47` and `CX48` to `done` in the same commit as the code, then
+run `pixi run composability-write`.
+
+Cut from: `main`. Merges into: `main`.
+
+### Exit checks
+
+The [standard checks](#exit-checks-every-step), plus `pixi run composability`. **User gate:**
+`examples/notebooks/38-calibration-multi-model.ipynb`.
+
+### Handoff
+
+Set step 50 `done`; step 28 `next` stays current. Record deviations from the plan and any
+`futureplans/` notes written.
+
+**Done (2026-11-17).**
+
+- **Shipped** as planned: `check_params`, `log_likelihood(strict=)`, `sample_params`, `factor`,
+  `local_params`, `posterior_runs(params_fn=)`; `CX46`–`CX48` done. Beyond the plan: guide page
+  `docs/guide/11-several-models.ipynb` (linked from 08), and the `latest` test environment moved
+  to a nightly workflow.
+- **Gate lesson.** A value passed through `given=` bypasses the model's prior, support included.
+  The worker's Euler gate let chains reach a cliff at large recovery, and warmup failed while
+  the interval assertions passed. Gate tests that run NUTS should assert `warm.converged`.
+  Centring was chosen per member: the data-rich cohort is centred.
+- **futureplans notes:** `hierarchical-centring-diagnostics.md`,
+  `multi-model-stacked-and-declarative.md`.
+- **Separate branch:** `docs/api-calibration` adds `summer4.epi`, `summer4.epi.calibration` and
+  `summer4.epi.calibration.workflow` to the API reference.
+- **Release:** `0.3.0a4` (this step plus PR #78's `Property` fix) is cut after this PR merges.
+
+## Step 51 — `feat/output-requests`
+
+**Landed:** feat/output-requests, 2026-11-19 (PR pending).
+
+**Worker:** the orchestrating session (opus) wrote the plan and implemented it directly, at the
+user's request ("plan and implement straight away").
+
+### Summary
+
+summer2-style one-call derived outputs on `OutputSet`, with every existing door kept as an escape
+hatch. `compartments`, `flow`, `aggregate`, `cumulative` and `function` are each one `set` call
+whose docstring gives the expression; `by=` / `fan_out` add one output per stratum with
+summer2-port names; `keep=False`, `kept()`, `subset()` and `evaluate(names=)` replace
+`save_results=False` and the Kiribati port's `restrict_outputs`; `CompiledModel.run(outputs=)` is
+plan, run and evaluate. Closes `CX49` and `CX50` (package `CP10`) and ships
+`39-output-requests.ipynb`.
+
+### What the previous worker left you
+
+- **Inserted on 2026-11-19** from a design discussion comparing summer2's request API with
+  `OutputSet`, using `kiribati-tb-summer4/src/kiribati_tb/outputs.py` as the evidence. It runs
+  beside step 28 and does not move *Current position*.
+
+### Files
+
+`src/summer4/results/outputset.py`, `src/summer4/flows/compiled.py`,
+`src/summer4/epi/calibration/{model.py,posterior_runs.py}`, `tests/test_output_requests.py`
+(new), `examples/notebooks/39-output-requests.ipynb` (new), `docs/guide/04-derived-outputs.ipynb`,
+`docs/evaluation/{composability.md,coverage-ledger.md}`, `CHANGELOG.md`,
+`plans/output-requests.plan.md`.
+
+### Read first
+
+1. `plans/output-requests.plan.md`, all of it
+2. {doc}`../evaluation/composability`: rows `CX49`, `CX50`, package `CP10`
+3. `src/summer4/results/outputset.py`
+
+### Do
+
+Follow the plan. Cut from: `main`. Merges into: `main`.
+
+### Exit checks
+
+The [standard checks](#exit-checks-every-step), plus `pixi run composability`. **User gate:**
+`examples/notebooks/39-output-requests.ipynb`.
+
+### Handoff
+
+Set step 51 `done`; step 28 `next` stays current.
+
+**Done (2026-11-19).**
+
+- **Shipped** as planned, with one correction found by the gate notebook: fan-out does not make
+  the traced `evaluate` smaller. Every named output is its own step either way, so it traces the
+  same equations per stratum as a hand loop, plus one grouped sum per grouping; its gain is that
+  each stratum reads the small grouped array rather than the full save. The plan, test and
+  notebook (section E) say so.
+- **Corrected on `feat/save-expressions`:** the plan's `out.cumulative(..., method=)` request
+  shipped as two requests, `cumulative_integral(name, source, start=)` and `cumsum(...)`,
+  mirroring `Output`: the docs ban `.cumulative(` since the old `Output.cumulative()` split.
+- **Not done here:** saving a computed value waits for step 40 (`CX32`), after which
+  `out.set(name, expr)` does it with no new request;
+  porting the Kiribati model's `outputs.py` to requests is downstream work in that repository.
+
+---
+
+## Step 52 — `feat/kiribati-gaps`
+
+**Landed:** feat/kiribati-gaps, PR #84, 2026-11-19.
+
+**Worker:** a session started from the Kiribati port's orchestrating session (opus) wrote the plan
+and implemented it directly.
+
+### Summary
+
+Fixes the small summer4 gaps the two Kiribati TB ports found and records the large ones. `Lookup`
+indexes a table computed from the parameters; `TraitChain` takes rate-expression rates and is
+documented for paired state moves; requests take their own `naming=`; a plain `Capture` keeps its
+property map; `defer` explains `jnp` on grouped arguments; `differences(sign=-1)` gives averted
+burden; `Optax` passes `value_fn`. Closes `CX51`-`CX56` and `CX58` (package `CP11`), records
+`CX57` and `CX59`-`CX62` as deferred, and ships `41-kiribati-gaps.ipynb`.
+
+### What the previous worker left you
+
+- **Inserted on 2026-11-19** from the Kiribati ports' reports (gaps 1-6), gate notebook 40 (gap
+  7) and the first port's remaining workarounds (W4, W6-W9, W11). It runs beside step 28 and does
+  not move *Current position*.
+
+### Files
+
+`src/summer4/flows/{rates.py,stages.py,compiled.py,join.py,actualize.py}`,
+`src/summer4/results/outputset.py`, `src/summer4/epi/calibration/{model.py,posterior_runs.py}`,
+`src/summer4/epi/calibration/workflow/optimize.py`, `tests/test_kiribati_gaps.py` (new),
+`tests/test_rate_children.py`, `examples/notebooks/41-kiribati-gaps.ipynb` (new),
+`docs/evaluation/{composability.md,tb-ports.md}`, `docs/dev/run-stages.md`, `futureplans/`,
+`CHANGELOG.md`, `plans/kiribati-gaps.plan.md`.
+
+### Read first
+
+1. `plans/kiribati-gaps.plan.md`, all of it
+2. {doc}`../evaluation/composability`: rows `CX51`-`CX62`, package `CP11`
+
+### Do
+
+Follow the plan. Cut from: `main`. Merges into: `main`.
+
+### Exit checks
+
+The [standard checks](#exit-checks-every-step), plus `pixi run composability`. **User gate:**
+`examples/notebooks/41-kiribati-gaps.ipynb`.
+
+### Handoff
+
+Set step 52 `done`; step 28 `next` stays current.
+
+**Done (2026-11-19).**
+
+- **Shipped** as planned, with one change of approach: for gap 2, summer4 does not teach JAX to
+  unwrap a `GroupedRate` (`__jax_array__`), because JAX's binary operators call that hook too, so
+  `p * g` with `p` a traced parameter would drop the grouping silently and break the NumPy
+  spelling the Kiribati port uses. A `jnp` call on a grouped argument raises a clear `TypeError`
+  instead, and `defer` documents the contract.
+- **Recorded, not fixed:** an exact running total of a flow (`CX57`,
+  `futureplans/state-ledgers-flow-integral.md`, now with the Kiribati evidence), a forward-mode
+  `BayesianModel` (`CX59`), mapping optimise starts other than by `vmap` (`CX60`), `MCMCRun`
+  save/load and tail ESS (`CX61`), and a joint coordinate map (`CX62`). W8's `extra_fields` and
+  deadline were already on `main` (steps 47 and earlier).
 
 ---
 

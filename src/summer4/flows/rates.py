@@ -6,7 +6,7 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any, Literal, NamedTuple, cast, get_type_hints
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast, get_type_hints
 
 import numpy as np
 
@@ -26,7 +26,10 @@ from summer4.selectors import (
     Source,
 )
 
-type FlowReduce = Literal["identity", "sum"] | tuple[Literal["sum_over"], str]
+if TYPE_CHECKING:
+    from summer4.results.outputset import OutputExpr
+
+type FlowReduce = Literal["identity", "sum"] | tuple[Literal["sum_by"], str]
 type Adjustment = Multiply | Overwrite | Transform
 type AdjustSpec = Sequence[object] | None
 
@@ -80,36 +83,61 @@ def register_rate_eval[T](cls: type[T]) -> Callable[[Callable[..., Any]], Callab
 
 
 class RateOps:
-    """Arithmetic mixin for rate expression nodes."""
+    """Arithmetic mixin for rate expression nodes.
+
+    An :class:`~summer4.results.outputset.OutputExpr` on the other side returns
+    ``NotImplemented``, so Python (or NumPy) hands the operation to the
+    output's reflected method or ``__array_ufunc__``.
+    """
 
     def __add__(self, other: object) -> BinOp:
+        if _is_output_expr(other):
+            return NotImplemented
         return BinOp("add", as_rate(self), as_rate(other))
 
     def __radd__(self, other: object) -> BinOp:
+        if _is_output_expr(other):
+            return NotImplemented
         return BinOp("add", as_rate(other), as_rate(self))
 
     def __sub__(self, other: object) -> BinOp:
+        if _is_output_expr(other):
+            return NotImplemented
         return BinOp("sub", as_rate(self), as_rate(other))
 
     def __rsub__(self, other: object) -> BinOp:
+        if _is_output_expr(other):
+            return NotImplemented
         return BinOp("sub", as_rate(other), as_rate(self))
 
     def __mul__(self, other: object) -> BinOp:
+        if _is_output_expr(other):
+            return NotImplemented
         return BinOp("mul", as_rate(self), as_rate(other))
 
     def __rmul__(self, other: object) -> BinOp:
+        if _is_output_expr(other):
+            return NotImplemented
         return BinOp("mul", as_rate(other), as_rate(self))
 
     def __truediv__(self, other: object) -> BinOp:
+        if _is_output_expr(other):
+            return NotImplemented
         return BinOp("div", as_rate(self), as_rate(other))
 
     def __rtruediv__(self, other: object) -> BinOp:
+        if _is_output_expr(other):
+            return NotImplemented
         return BinOp("div", as_rate(other), as_rate(self))
 
     def __pow__(self, other: object) -> BinOp:
+        if _is_output_expr(other):
+            return NotImplemented
         return BinOp("pow", as_rate(self), as_rate(other))
 
     def __rpow__(self, other: object) -> BinOp:
+        if _is_output_expr(other):
+            return NotImplemented
         return BinOp("pow", as_rate(other), as_rate(self))
 
     def __neg__(self) -> UnaryOp:
@@ -121,6 +149,8 @@ class RateOps:
     def __array_ufunc__(self, ufunc: Any, method: str, *inputs: Any, **kwargs: Any) -> Any:
         from summer4.flows.algebra import dispatch_ufunc
 
+        if any(_is_output_expr(value) for value in inputs):
+            return NotImplemented
         return dispatch_ufunc(ufunc, method, inputs, kwargs, mode="symbolic")
 
     def __array_function__(
@@ -190,7 +220,7 @@ class GaussianPulse(RateOps):
 
 @dataclass(frozen=True, slots=True)
 class FieldRef(RateOps):
-    """Lazy path into the runtime derived-param struct."""
+    """Lazy path into the prepared parameters (``Param(name)`` is a one-step path)."""
 
     path: tuple[str, ...]
 
@@ -210,20 +240,60 @@ def Param(name: str) -> FieldRef:
 
 
 @dataclass(frozen=True, slots=True)
+class Params(RateOps):
+    """The whole prepared parameter object (run stage).
+
+    Pass it to :func:`defer` to compute several values from the parameters at
+    once: ``defer(f)(Params(), y=StateArray(), t=Time())``. Field-less, like
+    :class:`Time`: every instance compares equal.
+    """
+
+
+@dataclass(frozen=True, slots=True)
+class StateArray(RateOps):
+    """The raw compartment array at the current step (step stage).
+
+    The array a vector-field call integrates, with compartments on the last
+    axis in :class:`~summer4.propertymap.PropertyMap` row order. Field-less.
+    """
+
+
+@dataclass(frozen=True, slots=True)
+class Item(RateOps):
+    """One field or element of ``arg``'s value: ``getattr`` for a str key, else ``[key]``.
+
+    A str key reads an attribute (a NamedTuple field) and falls back to
+    ``value[key]`` for a mapping. Its stage is ``arg``'s. Built by
+    :func:`field_refs`.
+    """
+
+    arg: RateOps
+    key: str | int
+
+
+@dataclass(frozen=True, slots=True)
 class FlowRef(RateOps):
     """Reference to another flow's already-computed contribution."""
 
     name: str
     reduce: FlowReduce = "identity"
 
-    def sum(self) -> FlowRef:
-        """Return this flow's contribution reduced to a scalar."""
-        return FlowRef(self.name, reduce="sum")
+    def sum_by(self, *props: Property | str) -> FlowRef:
+        """Sum this flow's contribution across its edges, keeping ``props``' traits.
 
-    def sum_over(self, prop: Property | str) -> FlowRef:
-        """Reduce this flow's contribution onto one property's traits."""
+        ``sum_by()`` is one scalar; ``sum_by(age)`` one value per age (a
+        :class:`~summer4.flows.compiled.GroupedRate`). Like every rate expression it
+        is evaluated at each instant of the solve, so "one scalar" is the total at
+        that instant, not a summary over time. A rate node is grouped by at most one
+        property, so pass none or one.
+        """
+        if not props:
+            return FlowRef(self.name, reduce="sum")
+        if len(props) > 1:
+            raise ValueError("FlowRef.sum_by() keeps at most one property in a rate expression.")
+        prop = props[0]
         name = prop.name if isinstance(prop, Property) else prop
-        return FlowRef(self.name, reduce=("sum_over", name))
+        return FlowRef(self.name, reduce=("sum_by", name))
 
 
 @dataclass(frozen=True, slots=True)
@@ -259,18 +329,39 @@ class BinOp(RateOps):
             object.__setattr__(self, "op", canonical)
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, init=False)
 class Reduce(RateOps):
-    """Reduce compartment state over a grouping; ``where`` means KEEP.
+    """Number of individuals in the compartments matching ``where`` (a scalar), or per group.
 
-    ``Reduce(where=sel, sum_over=prop)`` sums only compartments matching
-    ``sel``. That is the opposite polarity of :meth:`PropertyData.where`,
-    which *replaces* matches — use :meth:`PropertyData.keep` for the same
-    keep-shaped reading on a :class:`PropertyData`.
+    ``Reduce(where=sel)`` is the total of all compartments matching ``sel``: one
+    scalar at each instant the rate is evaluated (it tracks the state over the
+    run), like ``FlowRef.sum_by()``. Multiply it by a rate to get "rate x
+    number of individuals in matching compartments", the core of mass-action
+    models: predation (``Param("a") * Reduce(where=species["predator"])``), births
+    and crowding. ``Reduce()`` is the whole population.
+
+    ``Reduce(age, where=sel)`` instead sums into one value per trait of ``age`` (a
+    :class:`~summer4.flows.compiled.GroupedRate`). ``where`` means KEEP: only
+    compartments matching ``sel`` are summed. That is the opposite polarity of
+    :meth:`PropertyData.where`, which *replaces* matches — use
+    :meth:`PropertyData.keep` for the same keep-shaped reading on a
+    :class:`PropertyData`.
+
+    A grouped ``Reduce`` used as a rate is aligned to the source compartment's own
+    group, so ``Reduce(species, where=species["predator"])`` as a rate on prey is 0;
+    use the scalar form for "number of predators".
     """
 
-    sum_over: Property | str
+    group_by: Property | str | None
     where: Selector | None = None
+
+    def __init__(
+        self,
+        group_by: Property | str | None = None,
+        where: Selector | None = None,
+    ) -> None:
+        object.__setattr__(self, "group_by", group_by)
+        object.__setattr__(self, "where", where)
 
 
 @dataclass(frozen=True, slots=True)
@@ -286,6 +377,64 @@ class Capture(RateOps):
     inner: RateOps
 
 
+@dataclass(frozen=True)
+class Named:
+    """A callable with a stable digest key. ``named(fn, name)`` builds one.
+
+    Every hook that takes a callable accepts a ``Named``: :class:`Transform`,
+    :func:`defer`, ``prepare_fn`` on
+    :meth:`~summer4.flows.compiled.FlowModel.compile`, the callable base value
+    of an :class:`~summer4.flows.initial.InitialPopulation`, and the ``kind``
+    of a :class:`~summer4.epi.infection.ForceOfInfection`.
+
+    ``Named`` forwards every call, with its arguments unchanged, to ``fn``.
+    The only difference from the bare function is the jit-cache digest: it
+    keys on ``name`` rather than on ``id(fn)``. A rebuilt model whose hook is
+    a fresh closure therefore reuses a compiled program instead of missing
+    the cache.
+
+    **The contract.** Passing a name asserts that every function given that
+    name is the same program. Two functions with different captured values
+    must not share a name. If they do, the second model silently returns the
+    first model's numbers. This is the same contract as ``defer(fn, name=)``:
+    a wrong name is a wrong answer, not a slower run. When in doubt, leave the
+    bare function, which is keyed by identity and is always correct.
+
+    Build instances with :func:`named`. Direct construction validates the same
+    arguments.
+
+    Raises:
+        TypeError: if ``fn`` is not callable, or ``name`` is not a string.
+        ValueError: if ``name`` is empty.
+    """
+
+    fn: Callable[..., Any]
+    name: str
+
+    def __post_init__(self) -> None:
+        if not callable(self.fn):
+            raise TypeError(f"named() wraps a callable, got {type(self.fn).__name__}.")
+        if not isinstance(self.name, str):
+            raise TypeError(f"named() needs a string name, got {type(self.name).__name__}.")
+        if not self.name:
+            raise ValueError("named() needs a non-empty name.")
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        return self.fn(*args, **kwargs)
+
+
+def named(fn: Callable[..., Any], name: str) -> Named:
+    """Wrap ``fn`` so the jit-cache digest keys on ``name``. See :class:`Named`."""
+    return Named(fn, name)
+
+
+def _callable_key(fn: object) -> str:
+    """Digest key for a callable hook: ``n:<name>`` for a :class:`Named`, else its identity."""
+    if isinstance(fn, Named):
+        return "n:" + fn.name
+    return str(id(fn))
+
+
 @dataclass(frozen=True, slots=True)
 class Defer(RateOps):
     """Call ``fn`` on evaluated rate arguments. The general escape hatch.
@@ -297,9 +446,21 @@ class Defer(RateOps):
     as an argument. A value closed over instead is invisible to staging, to
     hoisting and to the digest, and nothing here can catch that.
 
+    **Grouped arguments.** A per-trait argument (a
+    :class:`~summer4.data.TableData` interpolation, a grouped ``Reduce``) is a
+    ``GroupedRate``. Arithmetic, NumPy ufuncs (``np.exp``, ``np.log``,
+    ``np.maximum``, ``np.clip``) and summer4's own math functions
+    work on it and keep its grouping, so the result aligns per trait.
+    ``jax.numpy`` functions do **not** accept it: JAX would have to unwrap the
+    grouping, and its own operators would then drop it silently in the middle
+    of an expression (``p * g`` with ``p`` a traced parameter). Calling one
+    raises a ``TypeError`` that names the argument. Use the NumPy function, or
+    work on ``g.data`` and return ``GroupedRate(result, g.properties)``.
+
     ``name`` is optional and affects only the jit-cache digest. The default
     key is ``id(fn)``, which keeps two closures with the same source and
-    different captured values from sharing a compiled program. Passing
+    different captured values from sharing a compiled program. If ``fn`` is a
+    :func:`named` wrapper, the default key is its name instead. Passing
     ``name=`` asserts that those calls are the same program. A wrong name is
     a wrong answer, not a slower run.
 
@@ -328,14 +489,12 @@ class Defer(RateOps):
         )
         object.__setattr__(self, "name", name)
 
-    def __rate_stage__(self, *, params_are_static: bool) -> str:
+    def __rate_stage__(self) -> str:
         """``step`` if any argument is step-stage, else ``run``."""
         from summer4.flows.stages import rate_stage
 
         children = (*self.args, *(value for _, value in self.kwargs))
-        if any(
-            rate_stage(child, params_are_static=params_are_static) == "step" for child in children
-        ):
+        if any(rate_stage(child) == "step" for child in children):
             return "step"
         return "run"
 
@@ -361,7 +520,7 @@ class Defer(RateOps):
         # Identity, not ``__qualname__``. Every lambda is ``<lambda>``; keying
         # on the name would make two different closures share a jit cache entry
         # and silently return the first one's numbers.
-        key = self.name if self.name is not None else str(id(self.fn))
+        key = self.name if self.name is not None else _callable_key(self.fn)
         parts = [b"defer", key.encode()]
         for child in self.args:
             parts.append(_rate_bytes(child))
@@ -371,23 +530,111 @@ class Defer(RateOps):
         return b"".join(parts)
 
 
+_GROUPED_JNP = (
+    "{fn} received a {kind} ({where}), and something refused it, usually a jax.numpy "
+    "function: {err}\n"
+    "jax.numpy does not accept summer4's grouped values. Use the NumPy function instead "
+    "(np.exp, np.log, np.maximum, np.clip are dispatched and keep the grouping), or work on the "
+    "raw array and wrap the answer yourself: GroupedRate(jnp.f(g.data), g.properties)."
+)
+
+
+def _grouped_arguments(args: Sequence[Any], kwargs: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """``(position, type name)`` of every ``GroupedRate`` / ``PropertyData`` argument."""
+    from summer4.flows.compiled import GroupedRate
+    from summer4.jax.propertydata import PropertyData
+
+    found: list[tuple[str, str]] = []
+    labelled = [(f"argument {i}", v) for i, v in enumerate(args)]
+    labelled += [(f"argument {k!r}", v) for k, v in kwargs.items()]
+    for label, value in labelled:
+        if isinstance(value, (GroupedRate, PropertyData)):
+            found.append((label, type(value).__name__))
+    return found
+
+
 @register_rate_eval(Defer)
 def _eval_defer(expr: Defer, *, eval_child: Callable[[RateOps], Any], **_: Any) -> Any:
     """Evaluate ``expr.fn`` on its arguments. The return is aligned like any rate."""
     args = [eval_child(arg) for arg in expr.args]
     kwargs = {key: eval_child(value) for key, value in expr.kwargs}
-    return expr.fn(*args, **kwargs)
+    try:
+        return expr.fn(*args, **kwargs)
+    except TypeError as exc:
+        grouped = _grouped_arguments(args, kwargs)
+        message = str(exc)
+        kinds = {kind for _, kind in grouped}
+        if not any(kind in message for kind in kinds):
+            raise
+        name = getattr(expr.fn, "__name__", type(expr.fn).__name__)
+        raise TypeError(
+            _GROUPED_JNP.format(
+                fn=f"defer({name})",
+                kind=" / ".join(sorted(kinds)),
+                where=", ".join(label for label, _ in grouped),
+                err=message.splitlines()[0],
+            )
+        ) from exc
 
 
-def defer(fn: Callable[..., Any], *, name: str | None = None) -> Callable[..., Defer]:
-    """Wrap ``fn`` so calling it builds a :class:`Defer` node.
+def defer(fn: Callable[..., Any], *, name: str | None = None) -> Callable[..., Any]:
+    """Wrap ``fn`` so calling it builds a :class:`Defer` node, or a post-solve node.
 
     ``defer(f)(Time(), Param("amp"))`` is the documented spelling.
     ``Defer(f, Time(), Param("amp"))`` is the same node. See :class:`Defer`
     for what ``fn`` receives and for what ``name=`` asserts.
+
+    **Post-solve form.** If any argument, positional or keyword, is an output
+    (an :class:`~summer4.results.outputset.OutputExpr` or a save spec), the call
+    builds a node inside an :class:`~summer4.results.outputset.OutputSet` instead.
+    ``fn`` is then called after the solve with evaluated values: an
+    :class:`~summer4.results.output.Output` for each output argument, and arrays
+    for parameters and constants. It may use NumPy or JAX; under ``jax.jit`` those
+    values are traced.
+
+    .. code-block:: python
+
+        outputs["notified"] = defer(delayed)(outputs.ref("incidence"), Param("delay"))
+
+    **Return contract.** The result of ``fn`` must be one of:
+
+    - an :class:`~summer4.results.output.Output`, returned as is;
+    - an array with the data shape of the first :class:`~summer4.results.output.Output`
+      argument, wrapped with that argument's times and dims.
+
+    Any other shape raises :class:`TypeError`, naming ``fn`` and both shapes. When no
+    argument evaluates to an ``Output`` (only plain arrays from
+    :meth:`~summer4.results.outputset.OutputExpr.array`, parameters and constants),
+    the value of ``fn`` is returned as is: an array-valued node.
+
+    ``Defer(f, outputs.ref(...))`` called directly still raises: a :class:`Defer` is
+    a rate node and cannot hold an output. Use ``defer(f)(...)``.
+
+    **Grouped arguments (rate form).** A per-trait argument arrives as a
+    :class:`~summer4.flows.compiled.GroupedRate`. Use NumPy functions on it
+    (``np.exp(-p * g)``); they keep the grouping. A ``jax.numpy`` function on it
+    raises a ``TypeError`` naming the argument; see :class:`Defer`.
+
+    The returned callable is typed ``Any`` because the node type depends on the
+    arguments: a :class:`Defer` for rate arguments, an
+    :class:`~summer4.results.outputset.OutputExpr` when any argument is an output.
     """
 
-    def wrapped(*args: object, **kwargs: object) -> Defer:
+    def wrapped(*args: object, **kwargs: object) -> Defer | OutputExpr:
+        from summer4.results import outputset
+
+        values = (*args, *kwargs.values())
+        if any(
+            isinstance(value, (outputset.OutputExpr, *outputset._LEAF_TYPES)) for value in values
+        ):
+            return outputset.OutputExpr(
+                kind="defer",
+                value=fn,
+                name=name,
+                kids=tuple(outputset._coerce(a) for a in args)
+                + tuple(outputset._coerce(v) for v in kwargs.values()),
+                kwargs=tuple((k, None) for k in kwargs),
+            )
         return Defer(fn, *args, name=name, **kwargs)
 
     return wrapped
@@ -464,26 +711,38 @@ class TableInterp(RateOps):
 
 @dataclass(frozen=True, slots=True)
 class Lookup(RateOps):
-    """Gather one row of an array carried in the parameters.
+    """Gather one row of a table along its first axis.
 
     ``index`` is typically ``floor(Time() - year0)``. With ``clamp=True``
     (the default) the index is clipped into ``[0, n_rows - 1]`` before
     :func:`jax.numpy.take`, so a time outside the table holds the end row.
     A ``(n_years, K, K)`` table therefore yields a ``(K, K)`` matrix, which
     is what :class:`~summer4.epi.mixing.MixingMatrix` evaluates.
+
+    ``table`` is any rate expression that evaluates to an array: a parameter
+    (``Param("mixing")``), an array literal, or a value computed from the
+    parameters. A table that reads only parameters is evaluated once per run
+    (it is hoisted), so a stack built from parameters needs no ``prepare_fn``::
+
+        S = field_refs(defer(build_stack)(Params()), Stacks)
+        matrix = Lookup(S.mixing, floor(Time() - 1850.0))
+
+    Raises:
+        TypeError: if ``table`` is a scalar.
     """
 
-    table: FieldRef
+    table: RateOps
     index: RateOps
     clamp: bool = True
 
-    def __init__(self, table: FieldRef, index: object, *, clamp: bool = True) -> None:
-        if not isinstance(table, FieldRef):
+    def __init__(self, table: object, index: object, *, clamp: bool = True) -> None:
+        resolved = as_rate(table)
+        if isinstance(resolved, Const):
             raise TypeError(
-                "Lookup table must be a FieldRef (Param(...) or FieldRef(...)), "
-                f"got {type(table).__name__}."
+                "Lookup table must be an array-valued rate expression (a Param, an array, or "
+                f"a value computed from the parameters), got the scalar {resolved.value!r}."
             )
-        object.__setattr__(self, "table", table)
+        object.__setattr__(self, "table", resolved)
         object.__setattr__(self, "index", as_rate(index))
         object.__setattr__(self, "clamp", bool(clamp))
 
@@ -607,17 +866,42 @@ def _field_ref_tree(schema: type, prefix: tuple[str, ...]) -> Any:
     return schema(*values)
 
 
-def derived_refs[T: NamedTuple](schema: type[T]) -> T:
-    """Build a NamedTuple of :class:`FieldRef`s named after ``schema`` fields.
+def _item_tree(schema: type, root: RateOps) -> Any:
+    values: list[Any] = []
+    fields = cast(tuple[str, ...], cast(Any, schema)._fields)
+    for name in fields:
+        node = Item(root, name)
+        nested = _nested_schema(schema, name)
+        values.append(_item_tree(nested, node) if nested is not None else node)
+    return schema(*values)
 
-    Nested NamedTuple field annotations become nested ref trees so a bundle
-    like ``D.migration.baseline`` is one path. The return is annotated as
-    ``schema`` so IDEs complete only those fields. Runtime values are
-    ``FieldRef`` paths (or nested schemas of them), not the declared types.
+
+def field_refs[T: NamedTuple](expr: RateOps, schema: type[T]) -> T:
+    """A ``schema`` of rate nodes, one per field of ``expr``'s value.
+
+    Nested NamedTuple field annotations become nested trees, so a bundle like
+    ``D.migration.baseline`` is one node. The return is annotated as ``schema``
+    so IDEs complete only its fields; the runtime values are rate nodes.
+
+    With ``expr`` a :class:`Params`, each node is the parameter's
+    :class:`FieldRef`, so ``field_refs(Params(), Rates).beta`` is
+    ``Param("beta")``: typed parameter access. Any other ``expr`` gives
+    :class:`Item` nodes reading its value, which is how one computation feeds
+    many rates::
+
+        D = field_refs(defer(f)(Params(), y=StateArray(), t=Time()), Derived)
+        model.add_flow(TransitionFlow("infection", s, i, D.foi))
+
+    ``f`` then runs once per vector-field call however many rates read ``D``,
+    and a ``defer`` of parameters alone is evaluated once per run.
     """
     if not _is_namedtuple_class(schema):
-        raise TypeError(f"derived_refs expects a NamedTuple class, got {schema!r}.")
-    return cast(T, _field_ref_tree(schema, ()))
+        raise TypeError(f"field_refs expects a NamedTuple class, got {schema!r}.")
+    if not isinstance(expr, RateOps):
+        raise TypeError(f"field_refs expects a rate expression, got {type(expr).__name__}.")
+    if isinstance(expr, Params):
+        return cast(T, _field_ref_tree(schema, ()))
+    return cast(T, _item_tree(schema, expr))
 
 
 def as_rate(value: object) -> RateOps:
@@ -631,6 +915,13 @@ def as_rate(value: object) -> RateOps:
             return Const(float(value))
         return ArrayConst(value)
     raise TypeError(f"Cannot use {type(value).__name__} as a flow rate.")
+
+
+def _is_output_expr(value: object) -> bool:
+    """True when ``value`` is a post-solve :class:`~summer4.results.outputset.OutputExpr`."""
+    from summer4.results.outputset import OutputExpr
+
+    return isinstance(value, OutputExpr)
 
 
 def _is_value(value: object) -> bool:
@@ -681,12 +972,20 @@ def _apply_value_binary(op: str, left: object, right: object) -> Any:
 
 
 def _unary(op: str, arg: object) -> Any:
+    if _is_output_expr(arg):
+        from summer4.results.outputset import OutputExpr
+
+        return OutputExpr(kind="unary", op=op, kids=(cast(OutputExpr, arg),))
     if _is_value(arg):
         return _apply_value_unary(op, arg)
     return UnaryOp(op, as_rate(arg))
 
 
 def _binary(op: str, left: object, right: object) -> Any:
+    if _is_output_expr(left) or _is_output_expr(right):
+        from summer4.results import outputset
+
+        return outputset._binary(op, left, right)
     if _is_value(left) or _is_value(right):
         return _apply_value_binary(op, left, right)
     return BinOp(op, as_rate(left), as_rate(right))
@@ -742,6 +1041,13 @@ def clip(x: object, lo: object | None = None, hi: object | None = None) -> Any:
     """
     if lo is None and hi is None:
         raise ValueError("clip requires a lower bound, an upper bound, or both.")
+    if _is_output_expr(x) or _is_output_expr(lo) or _is_output_expr(hi):
+        out: Any = x
+        if lo is not None:
+            out = _binary("maximum", out, lo)
+        if hi is not None:
+            out = _binary("minimum", out, hi)
+        return out
     if _is_value(x) or _is_value(lo) or _is_value(hi):
         if isinstance(x, RateOps) or isinstance(lo, RateOps) or isinstance(hi, RateOps):
             raise TypeError(_MIXED_EXPR)
@@ -772,36 +1078,64 @@ def _normalize_adjust(adjust: AdjustSpec) -> tuple[Adjustment, ...]:
     return tuple(as_adjust(item) for item in adjust)
 
 
-def _flow_refs(expr: RateOps) -> set[str]:
+def rate_children(expr: RateOps) -> tuple[RateOps, ...]:
+    """The rate-expression children of ``expr``: the one child walk every pass shares.
+
+    Built-in nodes list their children here. Any other node returns what its
+    ``__rate_children__()`` hook returns, or ``()`` when it defines none. A custom
+    node with rate-expression children therefore needs ``__rate_children__`` and
+    ``__rate_bytes__``.
+
+    - ``BinOp``: ``left``, ``right``.
+    - ``UnaryOp``: ``arg``.
+    - ``Interp``: ``*breakpoints``, ``*values``, ``arg``.
+    - ``GaussianPulse``: ``arg``, ``centre``, ``width``, ``height``.
+    - ``TableInterp``: ``arg``. The knot arrays are constants.
+    - ``Lookup``: ``table``, ``index``.
+    - ``Capture``: ``inner``.
+    - ``Defer``: positional arguments, then keyword values.
+    - ``Item``: ``arg``.
+    - Leaves (``Const``, ``Time``, ``FieldRef``, ``FlowRef``, ``Reduce``, ``ArrayConst``,
+      ``Params``, ``StateArray``): none.
+    """
     match expr:
-        case FlowRef(name=name):
-            return {name}
         case BinOp(left=left, right=right):
-            return _flow_refs(left) | _flow_refs(right)
+            return (left, right)
         case UnaryOp(arg=arg):
-            return _flow_refs(arg)
+            return (arg,)
         case Interp(breakpoints=breakpoints, values=values, arg=arg):
-            refs: set[str] = set()
-            for bp in breakpoints:
-                refs |= _flow_refs(bp)
-            for value in values:
-                refs |= _flow_refs(value)
-            return refs | _flow_refs(arg)
+            return (*breakpoints, *values, arg)
         case GaussianPulse(arg=arg, centre=centre, width=width, height=height):
-            return _flow_refs(arg) | _flow_refs(centre) | _flow_refs(width) | _flow_refs(height)
-        case Time() | Const() | FieldRef() | Reduce() | ArrayConst():
-            return set()
+            return (arg, centre, width, height)
         case TableInterp(arg=arg):
-            return _flow_refs(arg)
-        case Lookup(index=index):
-            return _flow_refs(index)
+            return (arg,)
+        case Lookup(table=table, index=index):
+            return (table, index)
         case Capture(inner=inner):
-            return _flow_refs(inner)
+            return (inner,)
+        case Item(arg=arg):
+            return (arg,)
+        case Time() | Const() | FieldRef() | FlowRef() | Reduce() | ArrayConst():
+            return ()
+        case Params() | StateArray():
+            return ()
         case _:
-            custom = getattr(expr, "__flow_refs__", None)
-            if callable(custom):
-                return set(custom())
-            return set()
+            hook = getattr(expr, "__rate_children__", None)
+            if callable(hook):
+                return tuple(hook())
+            return ()
+
+
+def _flow_refs(expr: RateOps) -> set[str]:
+    if isinstance(expr, FlowRef):
+        return {expr.name}
+    custom = getattr(expr, "__flow_refs__", None)
+    if callable(custom):
+        return set(custom())
+    refs: set[str] = set()
+    for child in rate_children(expr):
+        refs |= _flow_refs(child)
+    return refs
 
 
 def _adjust_flow_refs(adj: Adjustment) -> set[str]:
@@ -821,40 +1155,15 @@ def _flow_rate_refs(rate: RateOps, adjust: Sequence[Adjustment]) -> set[str]:
 
 
 def _field_paths(expr: RateOps) -> set[tuple[str, ...]]:
-    match expr:
-        case FieldRef(path=path):
-            return {path}
-        case BinOp(left=left, right=right):
-            return _field_paths(left) | _field_paths(right)
-        case UnaryOp(arg=arg):
-            return _field_paths(arg)
-        case Interp(breakpoints=breakpoints, values=values, arg=arg):
-            paths: set[tuple[str, ...]] = set()
-            for bp in breakpoints:
-                paths |= _field_paths(bp)
-            for value in values:
-                paths |= _field_paths(value)
-            return paths | _field_paths(arg)
-        case GaussianPulse(arg=arg, centre=centre, width=width, height=height):
-            return (
-                _field_paths(arg)
-                | _field_paths(centre)
-                | _field_paths(width)
-                | _field_paths(height)
-            )
-        case Time() | Const() | FlowRef() | Reduce() | ArrayConst():
-            return set()
-        case TableInterp(arg=arg):
-            return _field_paths(arg)
-        case Lookup(table=table, index=index):
-            return _field_paths(table) | _field_paths(index)
-        case Capture(inner=inner):
-            return _field_paths(inner)
-        case _:
-            custom = getattr(expr, "__field_paths__", None)
-            if callable(custom):
-                return set(custom())
-            return set()
+    if isinstance(expr, FieldRef):
+        return {expr.path}
+    custom = getattr(expr, "__field_paths__", None)
+    if callable(custom):
+        return set(custom())
+    paths: set[tuple[str, ...]] = set()
+    for child in rate_children(expr):
+        paths |= _field_paths(child)
+    return paths
 
 
 def _adjust_field_paths(adj: Adjustment) -> set[tuple[str, ...]]:
@@ -873,67 +1182,13 @@ def _lookup_path(root: object, path: tuple[str, ...]) -> object:
             try:
                 current = current[name]
             except KeyError as exc:
-                raise KeyError(f"Derived struct has no field {path!r}.") from exc
+                raise KeyError(f"Parameters have no field {path!r}.") from exc
         else:
             try:
                 current = getattr(current, name)
             except AttributeError as exc:
-                raise AttributeError(f"Derived struct has no field {path!r}.") from exc
+                raise AttributeError(f"Parameters have no field {path!r}.") from exc
     return current
-
-
-def _schema_paths(schema: type, prefix: tuple[str, ...] = ()) -> list[tuple[str, ...]]:
-    """List every leaf path on a NamedTuple schema (including nested bundles)."""
-    if not _is_namedtuple_class(schema):
-        return []
-    out: list[tuple[str, ...]] = []
-    fields = cast(tuple[str, ...], cast(Any, schema)._fields)
-    for name in fields:
-        path = (*prefix, name)
-        nested = _nested_schema(schema, name)
-        if nested is not None:
-            out.extend(_schema_paths(nested, path))
-        else:
-            out.append(path)
-    return out
-
-
-def derived_return_schema(derived_fn: Callable[..., Any] | None) -> type | None:
-    """Return the NamedTuple annotation on ``derived_fn``'s return, if any.
-
-    Unannotated hooks skip validation. Annotations that cannot be resolved
-    (e.g. a class local to the defining function under
-    ``from __future__ import annotations``) are treated as absent.
-    """
-    if derived_fn is None:
-        return None
-    raw = getattr(derived_fn, "__annotations__", {}).get("return")
-    if isinstance(raw, type) and _is_namedtuple_class(raw):
-        return raw
-    try:
-        hints = get_type_hints(derived_fn)
-    except (NameError, TypeError, AttributeError):
-        hints = {}
-    ret = hints.get("return")
-    if isinstance(ret, type) and _is_namedtuple_class(ret):
-        return ret
-    if isinstance(raw, str):
-        candidate = derived_fn.__globals__.get(raw)
-        if isinstance(candidate, type) and _is_namedtuple_class(candidate):
-            return candidate
-    return None
-
-
-def validate_computed_path(path: tuple[str, ...], schema: type) -> None:
-    """Raise if ``path`` is not a leaf on ``schema``, listing available paths."""
-    available = _schema_paths(schema)
-    if path in available:
-        return
-    pretty = ", ".join(".".join(p) for p in available) or "(none)"
-    raise ValueError(
-        f"ComputedValue path {'.'.join(path)!r} is not a field of the derived "
-        f"schema {schema.__name__}. Available paths: {pretty}."
-    )
 
 
 def _selector_bytes(sel: Selector) -> bytes:
@@ -973,6 +1228,12 @@ def _rate_bytes(expr: RateOps) -> bytes:
             return b"const" + np.float64(value).tobytes()
         case Time():
             return b"time"
+        case Params():
+            return b"params"
+        case StateArray():
+            return b"statearray"
+        case Item(arg=arg, key=key):
+            return b"item" + repr(key).encode() + b"|" + _rate_bytes(arg)
         case FieldRef(path=path):
             return b"field" + repr(path).encode()
         case FlowRef(name=name, reduce=reduce):
@@ -1004,9 +1265,12 @@ def _rate_bytes(expr: RateOps) -> bytes:
                 + _rate_bytes(width)
                 + _rate_bytes(height)
             )
-        case Reduce(sum_over=sum_over, where=where):
-            prop_name = sum_over.name if isinstance(sum_over, Property) else sum_over
-            body = b"reduce" + prop_name.encode()
+        case Reduce(group_by=group_by, where=where):
+            if group_by is None:
+                body = b"reduce-scalar"
+            else:
+                prop_name = group_by.name if isinstance(group_by, Property) else group_by
+                body = b"reduce" + prop_name.encode()
             if where is None:
                 return body + b"nowhere"
             return body + _selector_bytes(where)
@@ -1053,6 +1317,7 @@ def _rate_bytes(expr: RateOps) -> bytes:
 
 def _adjust_bytes(adj: Adjustment) -> bytes:
     if isinstance(adj, Transform):
-        return b"tf" + str(id(adj.fn)).encode() + b"".join(_rate_bytes(arg) for arg in adj.args)
+        key = _callable_key(adj.fn).encode()
+        return b"tf" + key + b"".join(_rate_bytes(arg) for arg in adj.args)
     kind = b"ow" if isinstance(adj, Overwrite) else b"mul"
     return kind + _rate_bytes(adj.value)

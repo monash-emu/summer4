@@ -169,15 +169,14 @@ def test_digest_distinguishes_exp_and_log() -> None:
 def test_stage_and_hoist_of_parameter_only_unary() -> None:
     inner = Param("a") * Param("b")
     expr = exp(inner)
-    assert rate_stage(expr, params_are_static=True) == "run"
-    assert rate_stage(expr, params_are_static=False) == "step"
-    assert rate_stage(exp(Time()), params_are_static=True) == "step"
-    table = build_hoist_table([expr], params_are_static=True)
+    assert rate_stage(expr) == "run"
+    assert rate_stage(exp(Time())) == "step"
+    table = build_hoist_table([expr])
     assert len(table.entries) == 1
 
     # The parameter product inside a step-stage exp is still hoisted.
     stepped = exp(inner + Time())
-    stepped_table = build_hoist_table([stepped], params_are_static=True)
+    stepped_table = build_hoist_table([stepped])
     assert any(entry.node == inner for entry in stepped_table.entries)
 
     state = Property("state", ("Y",))
@@ -286,14 +285,14 @@ def test_grouped_pow_and_maximum() -> None:
 
     powered = FlowModel(pm)
     death = powered.add_flow(ExitFlow("death", Everything(), Param("death_rate")))
-    powered.add_flow(EntryFlow("birth", state["S"], death.sum_over(loc) ** Param("exp")))
+    powered.add_flow(EntryFlow("birth", state["S"], death.sum_by(loc) ** Param("exp")))
     dy = np.asarray(powered.compile().vector_field(0.0, y, params))
     np.testing.assert_allclose(dy[s_north], -0.1 * 100.0 + north**2)
     np.testing.assert_allclose(dy[s_south], -0.1 * 300.0 + south**2)
 
     floored = FlowModel(pm)
     death = floored.add_flow(ExitFlow("death", Everything(), Param("death_rate")))
-    floored.add_flow(EntryFlow("birth", state["S"], maximum(death.sum_over(loc), Param("floor"))))
+    floored.add_flow(EntryFlow("birth", state["S"], maximum(death.sum_by(loc), Param("floor"))))
     dy_floor = np.asarray(floored.compile().vector_field(0.0, y, params))
     np.testing.assert_allclose(dy_floor[s_north], -0.1 * 100.0 + max(north, 5.0))
     np.testing.assert_allclose(dy_floor[s_south], -0.1 * 300.0 + max(south, 5.0))

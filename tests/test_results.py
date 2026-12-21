@@ -16,15 +16,17 @@ from summer4 import (
     Epoch,
     FlowMass,
     FlowModel,
+    Params,
     Property,
     PropertyData,
     PropertyMap,
-    SaveFn,
+    Reduce,
+    SavedExpr,
     SavePlan,
     SaveRequest,
     State,
     TransitionFlow,
-    derived_refs,
+    field_refs,
 )
 from summer4.jax.propertydata import PropertyData as PD
 from summer4.results.plan import PlanDescription
@@ -62,23 +64,15 @@ class _DescribeRates(NamedTuple):
     recovery: float
 
 
-def test_describe_with_params_indexing_derived_fn() -> None:
-    """describe(params=...) sizes a plan when derived_fn indexes params."""
+def test_describe_with_params_indexing_params() -> None:
+    """describe(params=...) sizes a plan when rates read typed parameters."""
     state, _age, pmap = _sir_age()
 
-    def derived_fn(params: object, *, y: object, t: object) -> _DescribeRates:
-        del y, t
-        assert isinstance(params, dict)
-        return _DescribeRates(
-            infection=params["infection"],
-            recovery=params["recovery"],
-        )
-
-    refs = derived_refs(_DescribeRates)
+    refs = field_refs(Params(), _DescribeRates)
     model = FlowModel(pmap)
     model.add_flow(TransitionFlow("infection", state["S"], state["I"], refs.infection))
     model.add_flow(TransitionFlow("recovery", state["I"], state["R"], refs.recovery))
-    cm = model.compile(derived_fn=derived_fn)
+    cm = model.compile()
     y0 = np.zeros(pmap.size)
     y0[pmap.select(state["S"])] = 999.0
     y0[pmap.select(state["I"])] = 1.0
@@ -96,7 +90,7 @@ def test_describe_with_params_indexing_derived_fn() -> None:
     assert desc.total_nbytes == actual
 
 
-def test_describe_without_params_still_works_without_derived_fn() -> None:
+def test_describe_without_params_still_works() -> None:
     _state, _age, _pmap, cm, y0 = _compiled_sir()
     plan = SavePlan(requests={"compartments": SaveRequest(Compartments())})
     desc = cm.describe(plan, y0=y0, n_saves=5)
@@ -108,7 +102,7 @@ def test_euler_fast_path_matches_final_euler() -> None:
 
     _state, _age, _pmap, cm, y0 = _compiled_sir()
     plan = SavePlan(requests={"compartments": SaveRequest(Compartments())})
-    res = cm.run({}, y0, t0=0.0, steps=10, dt=1.0, save=plan)
+    res = cm.run({}, y0, t0=0.0, steps=10, dt=1.0, save=plan, solver="euler")
     final_run = np.asarray(res["compartments"].values.data)[-1]
     final_euler = np.asarray(euler(cm.vector_field, 0.0, y0, {}, dt=1.0, steps=10).data)
     np.testing.assert_allclose(final_run, final_euler, rtol=1e-5)
@@ -122,10 +116,10 @@ def test_query_select_sum_between_dates() -> None:
     selected = res["compartments"].select(state["I"])
     assert selected.values.pmap.size == len(age.traits)
     assert selected.values.pmap.size < pmap.size
-    infected = selected.sum_over(age)
+    infected = selected.sum_by(age)
     windowed = infected.between(date(2020, 1, 5), date(2020, 1, 15))
     assert np.asarray(windowed.times.values).size == 11
-    total_i = selected.total()
+    total_i = selected.sum_by()
     assert float(np.asarray(total_i.at(date(2020, 1, 10)).values)) > 0
 
 
@@ -176,7 +170,7 @@ def test_compartments_where_in_saveplan_stays_map_aware() -> None:
     plan = SavePlan(
         requests={
             "infected": SaveRequest(Compartments(where=state["I"])),
-            "infected_by_age": SaveRequest(Compartments(where=state["I"], sum_over=age)),
+            "infected_by_age": SaveRequest(Compartments(where=state["I"], group_by=age)),
         }
     )
     res = cm.run({}, y0, t0=0.0, steps=4, dt=1.0, save=plan)
@@ -187,7 +181,7 @@ def test_compartments_where_in_saveplan_stays_map_aware() -> None:
     # Still queryable after a where=-restricted save.
     narrowed = infected.select(age["0-4"])
     assert narrowed.values.pmap.size == 1
-    by_age = infected.sum_over(age)
+    by_age = infected.sum_by(age)
     assert by_age.dims[-1] == "group"
     assert np.asarray(res["infected_by_age"].values.data).shape[-1] == len(age.traits)
 
@@ -203,7 +197,7 @@ def test_jit_select_gather_shrinks_under_jit() -> None:
         selected = res["compartments"].select(state["I"])
         # Shape is concrete under jit (static sub-map size).
         assert selected.values.pmap.size == len(age.traits)
-        pred = selected.total().at_times(np.array([5.0]))
+        pred = selected.sum_by().at_times(np.array([5.0]))
         return jnp.sum(jnp.asarray(pred.values) ** 2)
 
     jitted = jax.jit(loss)
@@ -239,7 +233,7 @@ def test_resample_me_matches_host_reference() -> None:
     epoch = Epoch(date(2020, 1, 1))
     plan = SavePlan(requests={"compartments": SaveRequest(Compartments())})
     res = cm.run({}, y0, t0=0.0, steps=59, dt=1.0, save=plan, epoch=epoch)
-    total = res["compartments"].select(state["I"]).total()
+    total = res["compartments"].select(state["I"]).sum_by()
     monthly = total.resample("ME", how="sum")
 
     # Host reference with stdlib datetime only (not pandas).
@@ -258,7 +252,7 @@ def test_rolling_mean_matches_numpy() -> None:
     state, _age, _pmap, cm, y0 = _compiled_sir()
     plan = SavePlan(requests={"compartments": SaveRequest(Compartments())})
     res = cm.run({}, y0, t0=0.0, steps=20, dt=1.0, save=plan)
-    total = res["compartments"].select(state["I"]).total()
+    total = res["compartments"].select(state["I"]).sum_by()
     rolled = total.rolling(7, how="mean", min_periods=1)
     raw = np.asarray(total.values, dtype=np.float64)
     expected = np.empty_like(raw)
@@ -268,13 +262,13 @@ def test_rolling_mean_matches_numpy() -> None:
     np.testing.assert_allclose(np.asarray(rolled.values), expected, rtol=1e-5)
 
 
-def test_cumulative_matches_cumsum() -> None:
+def test_cumsum_matches_numpy_cumsum() -> None:
     state, _age, _pmap, cm, y0 = _compiled_sir()
     plan = SavePlan(requests={"compartments": SaveRequest(Compartments())})
     res = cm.run({}, y0, t0=0.0, steps=10, dt=1.0, save=plan)
-    total = res["compartments"].select(state["I"]).total()
+    total = res["compartments"].select(state["I"]).sum_by()
     np.testing.assert_allclose(
-        np.asarray(total.cumulative().values),
+        np.asarray(total.cumsum().values),
         np.cumsum(np.asarray(total.values)),
         rtol=1e-5,
     )
@@ -284,7 +278,7 @@ def test_at_times_interpolates_and_on_grid_noop() -> None:
     state, _age, _pmap, cm, y0 = _compiled_sir()
     plan = SavePlan(requests={"compartments": SaveRequest(Compartments())})
     res = cm.run({}, y0, t0=0.0, steps=10, dt=1.0, save=plan)
-    total = res["compartments"].select(state["I"]).total()
+    total = res["compartments"].select(state["I"]).sum_by()
     on_grid = total.at_times(np.array([0.0, 5.0, 10.0]))
     np.testing.assert_allclose(
         np.asarray(on_grid.values),
@@ -313,7 +307,7 @@ def test_jit_grad_loss_ending_in_at_times() -> None:
         y = PropertyData(pmap, data)
         plan = SavePlan(requests={"compartments": SaveRequest(Compartments())})
         res = cm.run({}, y, t0=0.0, steps=5, dt=1.0, save=plan)
-        pred = res["compartments"].select(state["I"]).total().at_times(np.array([5.0]))
+        pred = res["compartments"].select(state["I"]).sum_by().at_times(np.array([5.0]))
         return jnp.sum(jnp.asarray(pred.values) ** 2)
 
     jitted = jax.jit(loss)
@@ -389,17 +383,9 @@ def test_to_pandas_optional() -> None:
     assert pdf.index.name == "time"
 
 
-def test_savefn_escape_hatch() -> None:
+def test_saved_expr_total_population() -> None:
     _state, _age, _pmap, cm, y0 = _compiled_sir()
-
-    def fn(ctx: object) -> object:
-        import jax.numpy as jnp
-
-        y = ctx.y  # type: ignore[attr-defined]
-        data = y.data if isinstance(y, PropertyData) else y
-        return jnp.sum(data)
-
-    plan = SavePlan(requests={"pop": SaveRequest(SaveFn(fn=fn))})
+    plan = SavePlan(requests={"pop": SaveRequest(SavedExpr(Reduce()))})
     res = cm.run({}, y0, t0=0.0, steps=3, dt=1.0, save=plan)
     assert res["pop"].dims == ("time",)
     np.testing.assert_allclose(np.asarray(res["pop"].values), 3000.0, rtol=1e-4)

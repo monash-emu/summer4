@@ -54,16 +54,16 @@ original analyses re-run on numpyro.
 | KI3 | Kiribati | Initial population: seed in `clin_inf`, reachability split by `Param` | `full` | `InitialPopulation` | — |
 | KI4 | Kiribati | Generalised FOI `M @ (I_g / N_g**exp)` with a calibrated exponent | `full` | `ForceOfInfection(kind=FOIKind.GENERALISED, exponent=Param(...), mixing=...)` | — |
 | KI5 | Kiribati | Infectiousness weights by compartment × age | `full` | `infectiousness=[(selector, weight), ...]` multiplied per compartment before the group sum; a `group_by` trait map is sugar for the same pairs | — |
-| KI6 | Kiribati | Time-varying, parameterised mixing matrix (UN weights, fertility age gaps, spectral normalisation) | `full` | `Lookup(Param("mixing"), floor(Time() - year0))` inside `MixingMatrix`; the yearly stack is a parameter | — |
+| KI6 | Kiribati | Time-varying, parameterised mixing matrix (UN weights, fertility age gaps, spectral normalisation) | `full` | `Lookup(table, floor(Time() - year0))` inside `MixingMatrix`; the yearly stack is a parameter, or computed from the parameters once per run (`field_refs(defer(f)(Params()), S).stack`, step 52) | — |
 | KI7 | Kiribati | Flow adjustments by age and reachability with params and time functions | `full` | Stacked `Multiply(..., where=)` and `Transform` | — |
 | KI8 | Kiribati | Deaths recycled to (`mtb_naive`, age 0) preserving reachability | `full` | `TransitionFlow(state[x] & age[a], state["mtb_naive"] & age["0"], ...)` | — |
 | KI9 | Kiribati | Births into one stratum from sigmoidal interpolation × param | `full` | `EntryFlow` with `sigmoidal(...) * Param(...)` | — |
 | KI10 | Kiribati | Per-age time series from UN tables (death rates, treatment outcomes) | `full` | `Data.table(times, values, over=age).interp()` — one `TableInterp`, a `GroupedRate` over age | — |
 | KI11 | Kiribati | Interpolation knots derived with log / max (screening rate, outcome floors) | `full` | `log` / `maximum` on a `TableInterp` or on scalar `Interp` knots | — |
-| KI12 | Kiribati | Computed values (detection rates, matrix distance) | `full` | `ComputedValue` over `derived_fn` | — |
-| KI13 | Kiribati | Outputs summed over several flows and filtered by strata | `full` | `OutputSet` leaf `FlowMass(flow=(...), where=..., sum_over=...)`; derived names are not saved | — |
+| KI12 | Kiribati | Computed values (detection rates, matrix distance) | `full` | `outputs[name] = expr` (`SavedExpr`, step 40) | — |
+| KI13 | Kiribati | Outputs summed over several flows and filtered by strata | `full` | `OutputSet` leaf `FlowMass(flow=(...), where=..., group_by=...)`; derived names are not saved | — |
 | KI14 | Kiribati | Output arithmetic: per-capita, percentages, × parameter | `full` | `outputs.ref(a) / outputs.ref(b)` and `outputs.ref(a) * Param(...)` inside an `OutputSet` | — |
-| KI15 | Kiribati | Cumulative output from a start year | `full` | `outputs.ref(name).cumulative(start=)` in an `OutputSet`; `start` must be a save time | — |
+| KI15 | Kiribati | Cumulative output from a start year | `full` | `outputs.ref(name).cumulative_integral(start=)` (a rate) or `.cumsum(start=)` (an amount) in an `OutputSet`; `start` must be a save time | — |
 | KI16 | Kiribati | summer2 midpoint flow-output convention (parity) | `full` | `FlowMass(...).midpoint()` as an `OutputSet` post-op (`out[0] = f[0]`, then the average with the previous sample) | — |
 | KI17 | Kiribati | Named output set to a frame / parquet | `full` | `OutputSet.evaluate` then `Result.to_frame(shape="wide" or "long")`; a polars frame writes parquet | — |
 | KI18 | Kiribati | Priors and Normal targets, including a prior-distributed sd | `full` | `Uniform` / `NormalLikelihood(sd=Prior(...))` on `Target`; `BayesianModel` | — |
@@ -71,7 +71,7 @@ original analyses re-run on numpyro.
 | KI20 | Kiribati | MAP fit (replacing nevergrad) | `full` | `BayesianModel.find_map` (optax) | — |
 | KI21 | Kiribati | Posterior full runs × scenarios, quantiles, averted differences | `full` | `BayesianModel.posterior_runs` → `quantiles` / `differences` (Kiribati frame schemas) | — |
 | KI22 | Kiribati | Verified compile time, step cost and solver safety at TB scale | `full` | `benchmarks/tb_scale.py`; `SolverInfo.ok` when `max_steps` is exhausted; `MixingMatrix.validate` / vmap-safe reciprocity | — |
-| KI23 | Kiribati | summer4 installable from a tagged GitHub release | `full` | Pin `tag = "v0.2.0a5"` | — |
+| KI23 | Kiribati | summer4 installable from a tagged GitHub release | `full` | Pin `tag = "v0.3.0a6"` | — |
 | TM1 | tb_macro | Ragged map: clinical × infectious only on `active` | `full` | `stratify(prop, where=state["active"])` | — |
 | TM2 | tb_macro | Partial destination (even split), collapse, expand | `full` | `identity_join` equal split; source-only properties dropped | — |
 | TM3 | tb_macro | Ageing 0 → 5 → 15 | `full` | `TraitChain.from_breakpoints(age)` | — |
@@ -80,7 +80,7 @@ original analyses re-run on numpyro.
 | TM6 | tb_macro | Initial population with even split over ragged strata | `full` | `InitialPopulation` | — |
 | TM7 | tb_macro | Rolling-sum flow target queried at times | `full` | `FlowMass` → `rolling(7, how="sum")` → `at_times` (window indexes are host-side; jaxpr size does not grow with trajectory length) | — |
 | TM8 | tb_macro | Poisson likelihood, uniform prior, NUTS | `full` | `BayesianModel` with `Poisson` / `Uniform` and `sample(kind="nuts")` | — |
-| TM9 | tb_macro | summer4 installable from a tagged GitHub release | `full` | Pin `tag = "v0.2.0a5"` | — |
+| TM9 | tb_macro | summer4 installable from a tagged GitHub release | `full` | Pin `tag = "v0.3.0a6"` | — |
 <!-- /ledger:ports -->
 
 ## Port order
