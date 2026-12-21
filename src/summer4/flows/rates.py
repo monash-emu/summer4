@@ -25,6 +25,7 @@ from summer4.selectors import (
     Selector,
     Source,
 )
+from summer4.time import CalendarRule, ReduceHow, ReduceHowArg, TimeGrouping, When
 
 type FlowReduce = Literal["identity", "sum"] | tuple[Literal["sum_by"], str]
 type Adjustment = Multiply | Overwrite | Transform
@@ -82,10 +83,13 @@ def register_rate_eval[T](cls: type[T]) -> Callable[[Callable[..., Any]], Callab
 class RateOps:
     """Arithmetic and post-op mixin for rate expression nodes.
 
-    Every node has a stage (``run < step < post``). The thirteen post-op methods
+    Every node has a stage (``run < step < post``). The sixteen post-op methods
     (:data:`~summer4.results.expr.POST_METHODS`) build a
-    :class:`~summer4.results.expr.PostOp` and apply only to a post-stage
-    expression, such as ``outputs.ref(name)`` or a save spec's chain. Whenever an
+    :class:`~summer4.results.expr.PostOp` and apply to a post-stage expression
+    (``outputs.ref(name)``, a save spec's chain) or a step-stage one
+    (``(Param("b") * Time()).cumulative_integral()``): assigning the result to an
+    :class:`~summer4.results.outputset.OutputSet` saves the step-stage receiver
+    first. A run-stage receiver, a constant, has no time axis and raises. Whenever an
     operand of an operator, NumPy ufunc or math function is post-stage or a save
     spec, every operand is coerced with :func:`~summer4.results.expr.as_post`, so a
     plain number or array reaches the evaluation exactly as written.
@@ -131,6 +135,14 @@ class RateOps:
     def __abs__(self) -> UnaryOp:
         return UnaryOp("abs", as_rate(self))
 
+    def __getitem__(self, key: str | int) -> RateOps:
+        """One field or element of this expression's value, as an :class:`Item`.
+
+        ``defer(f)(...)["x"]`` is the node :func:`field_refs` builds for ``x``.
+        :class:`FieldRef` overrides this to extend its parameter path.
+        """
+        return Item(self, key)
+
     def __iter__(self) -> Iterator[Any]:
         raise TypeError(
             f"{type(self).__name__} is a lazy expression and cannot be iterated. "
@@ -160,10 +172,11 @@ class RateOps:
         from summer4.results.expr import PostOp
 
         stage = rate_stage(self)
-        if stage != "post":
+        if stage == "run":
             raise TypeError(
-                f"{method}() applies to an output. This expression is {stage} stage; "
-                f"assign it to an OutputSet and call outputs.ref(name).{method}(...)."
+                f"{method}() applies to an output or to an expression that depends on time, "
+                f"state or flows. This expression is {stage} stage: a constant has no time "
+                "axis."
             )
         return PostOp(method, self, args=args, kwargs=tuple(kwargs.items()))
 
@@ -217,6 +230,18 @@ class RateOps:
     def at_times(self, ts: Any) -> RateOps:
         """Values at the save times nearest ``ts``; see :meth:`Output.at_times`."""
         return self._post_call("at_times", ts)
+
+    def between(self, t0: When, t1: When) -> RateOps:
+        """Slice the time axis to ``[t0, t1]``; see :meth:`Output.between`."""
+        return self._post_call("between", t0, t1)
+
+    def reduce_by(self, grouping: TimeGrouping, how: ReduceHowArg = ReduceHow.SUM) -> RateOps:
+        """Segment-reduce along time with a :class:`TimeGrouping`; see :meth:`Output.reduce_by`."""
+        return self._post_call("reduce_by", grouping, how=how)
+
+    def resample(self, rule: CalendarRule, how: ReduceHowArg = ReduceHow.SUM) -> RateOps:
+        """Reduce along time by a calendar rule or factor; see :meth:`Output.resample`."""
+        return self._post_call("resample", rule, how=how)
 
     def array(self) -> RateOps:
         """The evaluated values as a plain array; see :meth:`Output.array`.

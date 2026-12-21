@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import itertools
 import string
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
 from summer4.flows.rates import BinOp, Defer, Item, RateOps, UnaryOp, rate_children
@@ -695,6 +695,7 @@ class OutputSet:
             raise KeyError(f"No save key for leaf {qty!r}.")
 
         computed: dict[str, Any] = {}
+        returned_names = set(wanted)
         memo: dict[int, tuple[RateOps, Any]] = {}
         stages: dict[int, Stage] = {}
         for name in order:
@@ -707,6 +708,15 @@ class OutputSet:
                 memo=memo,
                 stages=stages,
             )
+            if isinstance(value, (tuple, Mapping)):
+                if name not in returned_names:
+                    # A hidden bundle: kept for the ``OutputRef`` readers that name its fields.
+                    computed[name] = value
+                    continue
+                raise TypeError(
+                    f"Output {name!r} evaluated to a {type(value).__name__}, a bundle of values; "
+                    "name one field, for example `field_refs(expr, Schema).x`."
+                )
             if not isinstance(value, Output):
                 value = _as_named_array(name, value)
             computed[name] = value

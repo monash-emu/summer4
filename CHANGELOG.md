@@ -22,13 +22,23 @@ Narrative release notes for the documentation site live in
   `midpoint`, `integrate_intervals`, `integrate`, `at`, `at_times`, `array`, `scalar`,
   `with_values`) are now methods of every rate expression, so `Param("x").at` is a method.
   A nested parameter path that collides with one is written `Param("x")["at"]`. A post-op
-  on an expression that is not post-stage raises `TypeError` naming its stage. A rate
+  on a constant raises `TypeError`. A rate
   expression cannot be iterated.
+  `between`, `reduce_by`, `resample` (like the other post-op names) and indexing are now
+  methods on every rate expression, so a parameter field with one of those names is reached
+  with `Param("x")["between"]`.
 - `Defer` accepts post-stage arguments (such as `outputs.ref(...)`); `defer(f)(...)` passes
   numbers, `int`, `bool` and arrays to `f` as written.
 
 ### Added
 
+- Post-solve vocabulary (roadmap step 53): a post-op works on any time-dependent expression
+  (`(Param("b") * Time()).cumulative_integral()`, `Reduce(where=I).rolling(7)`) and raises
+  only on a constant; save specs take operators and NumPy ufuncs (`2 * FlowMass("inf")`,
+  `np.exp(FlowMass("inf"))`); `between`, `reduce_by` and `resample` are post-ops; `defer`
+  may return a `NamedTuple`, tuple or mapping, and `field_refs(defer(f)(outputs.ref("x")),
+  Schema)` names each field (`expr["key"]` is an `Item`). Naming the whole bundle as an
+  output raises `TypeError`.
 - A parameter-only expression can be assigned as an output (`outputs["r0"] = Param("b") /
   Param("g")`); it comes back as an array in `Result.arrays`.
 - `Param("b") * FlowMass("infection")` builds an expression: a rate expression accepts a

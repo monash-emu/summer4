@@ -243,11 +243,10 @@ def test_a_rate_expression_cannot_be_iterated() -> None:
         iter(Time())
 
 
-def test_a_post_op_on_a_non_post_expression_names_the_stage() -> None:
-    with pytest.raises(TypeError, match=r"rolling\(\) applies to an output.*step stage"):
-        Time().rolling(7)
-    with pytest.raises(TypeError, match=r"at\(\) applies to an output.*run stage"):
+def test_a_post_op_on_a_run_stage_expression_names_the_constant() -> None:
+    with pytest.raises(TypeError, match=r"at\(\) applies to an output.*run stage.*constant"):
         Param("a").at(1.0)
+    assert Time().rolling(7).method == "rolling"  # a step-stage receiver is allowed
 
 
 def test_a_flow_rate_that_reads_an_output_fails_at_compile() -> None:

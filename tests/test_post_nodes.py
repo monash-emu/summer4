@@ -336,7 +336,10 @@ def test_post_op_rejects_a_non_output_receiver_and_unknown_methods() -> None:
         _new(PostOp("at", PostOp("array", TOT), (2.0,)), PARAMS)
     with pytest.raises(TypeError, match=r"scalar\(\) applies to an Output"):
         _new(PostOp("scalar", PostOp("array", TOT)), PARAMS)
-    assert OUTPUT_CALLS | {"array", "scalar", "with_values"} == POST_METHODS
+    assert OUTPUT_CALLS | {"array", "scalar", "with_values"} < POST_METHODS
+    assert {"array", "scalar", "with_values", "between", "reduce_by", "resample"} == (
+        POST_METHODS - OUTPUT_CALLS
+    )
     assert len(OUTPUT_CALLS) == 10
 
 

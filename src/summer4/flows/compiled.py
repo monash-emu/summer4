@@ -383,9 +383,15 @@ def _eval_rate_node(
             return y_arr
         case Item(arg=arg, key=key):
             value = child(arg)
-            if isinstance(key, str) and not isinstance(value, Mapping):
-                return getattr(value, key)
-            return value[key]
+            try:
+                if isinstance(key, str) and not isinstance(value, Mapping):
+                    return getattr(value, key)
+                return value[key]
+            except (AttributeError, KeyError, IndexError, TypeError):
+                raise TypeError(
+                    f"Cannot take field {key!r} of a {type(value).__name__}: only a "
+                    "deferred function's tuple, NamedTuple or mapping result has fields."
+                ) from None
         case FieldRef(path=path):
             return _lookup_path(derived, path)
         case ArrayConst(value=value):
