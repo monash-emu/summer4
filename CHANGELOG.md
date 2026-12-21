@@ -37,6 +37,10 @@ Narrative release notes for the documentation site live in
   with `Param("x")["between"]`.
 - `Defer` accepts post-stage arguments (such as `outputs.ref(...)`); `defer(f)(...)` passes
   numbers, `int`, `bool` and arrays to `f` as written.
+- `posterior_runs` no longer records an `OutputSet` output that is time-free (for example
+  `ref.integrate()`) as a one-point series. Such outputs are in `PosteriorRuns.arrays`, so
+  `output_names` is empty and `quantiles()` has no columns for them; read them with `samples()`
+  or `array_quantiles()`.
 
 ### Added
 

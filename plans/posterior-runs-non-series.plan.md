@@ -12,3 +12,14 @@ Deviations:
   values (index name `q`), one column per array output.
 - `PosteriorRuns` has no save/load or conversion methods, so `arrays` has nothing to round-trip;
   the class docstring says so.
+
+Fix round 1 (polish, no behaviour change beyond the guard):
+
+- `PosteriorRuns.differences` raises `ValueError` ("is not a time series") when a requested source
+  name is in `array_names`, before any indexing; the test is
+  `test_differences_rejects_a_time_free_output_before_indexing`.
+- A new test covers an `OutputSet` whose only kept output is time-free (`ref.integrate()` of a
+  hidden `keep=False` series): `output_names == ()`, the name is in `array_names`, and its samples
+  match the trapezoid of each draw's series.
+- The `PosteriorRuns` docstring says that only values are stored, not an output's dims or group
+  labels. CHANGELOG `Unreleased` / Changed gains the time-free output note.

@@ -67,6 +67,26 @@ def test_time_free_integral_is_the_trapezoid_of_each_draws_series() -> None:
     assert len(np.unique(total)) == 4  # draws differ, so this is not a constant
 
 
+def test_time_free_only_output_set_has_no_series_and_reads_as_an_array() -> None:
+    outputs = OutputSet()
+    outputs.set("I", Compartments(where=STATE["I"]).sum_by(), keep=False)
+    outputs["total"] = outputs.ref("I").integrate()
+    runs = _runs(outputs)
+    assert runs.output_names == ()
+    assert "total" in runs.array_names
+    total = runs.samples("baseline", "total")
+    assert total.shape == (4,)
+    series = _runs(_series_only()).samples("baseline", "I")
+    expected = np.sum((series[:, :-1] + series[:, 1:]) * 0.5 * np.diff(runs.times), axis=1)
+    np.testing.assert_allclose(total, expected, rtol=1e-5)
+
+
+def test_differences_rejects_a_time_free_output_before_indexing() -> None:
+    runs = _runs(_with_extras())
+    with pytest.raises(ValueError, match="is not a time series"):
+        runs.differences("baseline", {"total": "total"}, at=10.0)
+
+
 def test_series_block_is_identical_with_and_without_extra_outputs() -> None:
     plain = _runs(_series_only())
     extra = _runs(_with_extras())

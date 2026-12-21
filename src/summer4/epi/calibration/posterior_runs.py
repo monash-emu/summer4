@@ -51,7 +51,8 @@ class PosteriorRuns:
     output such as R0) is in ``arrays`` (scenario, name, ``(n, ...)``) and
     ``array_names``. :meth:`quantiles` and :meth:`differences` cover series
     only; :meth:`array_quantiles` summarises the scalar arrays. The object has
-    no save or load, so ``arrays`` has no persistence to keep in step.
+    no save or load, so ``arrays`` has no persistence to keep in step. Only the
+    values are stored; an output's dims and group labels are dropped.
     """
 
     times: np.ndarray
@@ -132,6 +133,12 @@ class PosteriorRuns:
             raise ValueError(f"sign must be 1 or -1, got {sign!r}.")
         if ref not in self.series:
             raise KeyError(f"Unknown ref scenario {ref!r}. Known: {list(self.series)}.")
+        for name in outputs.values():
+            if name in self.array_names:
+                raise ValueError(
+                    f"Output {name!r} is not a time series, so differences() cannot use it; "
+                    "read it with samples() or array_quantiles()."
+                )
         t_idx = _nearest_time_index(self.times, float(at))
         q_arr = np.asarray(list(q), dtype=float)
         q_labels = [str(float(v)) for v in q_arr]
