@@ -31,7 +31,15 @@ from summer4 import (
     maximum,
     tanh,
 )
-from summer4.flows.rates import Const, Item, Params, RateOps, _rate_bytes
+from summer4.flows.rates import (
+    BinOp,
+    Const,
+    Item,
+    Params,
+    RateOps,
+    _rate_bytes,
+    clip,
+)
 from summer4.flows.stages import rate_stage
 from summer4.results.expr import (
     OUTPUT_CALLS,
@@ -43,7 +51,7 @@ from summer4.results.expr import (
     as_post,
     eval_post,
 )
-from summer4.results.outputset import OutputExpr, _is_numeric, _Kind
+from summer4.results.outputset import _is_numeric
 from summer4.results.plan import Quantity
 
 STATE = Property("state", ("S", "I"))
@@ -78,12 +86,11 @@ def _data(value: Any) -> Any:
     return jnp.asarray(value)
 
 
-def _old_set(expr: Any) -> OutputSet:
+def _base_set() -> OutputSet:
     outputs = OutputSet()
     outputs["pop"] = POP
     outputs["flow"] = FLOW
     outputs["tot"] = outputs.ref("pop").sum_by()
-    outputs["x"] = expr(outputs)
     return outputs
 
 
@@ -99,15 +106,12 @@ def _key_for(outputs: OutputSet) -> Callable[[Quantity], str]:
     return key_for
 
 
-def _old(build: Any, params: Any) -> Any:
-    return _data(_old_set(build).evaluate(RESULT, params, names=["x"])["x"])
-
-
-def _new(node: RateOps, params: Any, memo: dict[int, tuple[RateOps, Any]] | None = None) -> Any:
-    outputs = _old_set(lambda o: o.ref("tot"))
+def _eval(node: RateOps, params: Any, memo: dict[int, tuple[RateOps, Any]] | None = None) -> Any:
+    """``eval_post`` on ``node`` against the solved ``RESULT``; the raw value."""
+    outputs = _base_set()
     named = outputs.evaluate(RESULT, params, names=["pop", "flow", "tot"])
     computed = {name: named[name] for name in ("pop", "flow", "tot")}
-    value = eval_post(
+    return eval_post(
         node,
         result=RESULT,
         params=params,
@@ -115,13 +119,23 @@ def _new(node: RateOps, params: Any, memo: dict[int, tuple[RateOps, Any]] | None
         computed=computed,
         memo={} if memo is None else memo,
     )
-    return _data(value)
+
+
+def _new(node: RateOps, params: Any, memo: dict[int, tuple[RateOps, Any]] | None = None) -> Any:
+    return _data(_eval(node, params, memo))
 
 
 TOT = OutputRef("tot")
 POP_N = OutputRef("pop")
 FLOW_N = OutputRef("flow")
-FLOW_TOT = PostOp("sum_by", FLOW_N)
+FLOW_TOT = FLOW_N.sum_by()
+
+# The solved values, computed with Output methods directly (no expression machinery).
+POP_OUT = RESULT["pop"]
+FLOW_OUT = RESULT["flow"]
+TOT_OUT = POP_OUT.sum_by()
+FLOW_TOT_OUT = FLOW_OUT.sum_by()
+TANH_S = float(jnp.tanh(0.5))
 
 
 def _kernel(series: Any, scale: Any, shift: Any = 0.0) -> Any:
@@ -145,180 +159,115 @@ def _pair(a: Any) -> Pair:
     return Pair(a * 2.0, a * 3.0)
 
 
-# (kind, old builder, new node)
-CASES: list[tuple[_Kind, str, Any, RateOps]] = [
-    ("leaf", "leaf", lambda o: POP, Saved(POP)),
-    ("leaf", "flow leaf", lambda o: FLOW, Saved(FLOW)),
-    ("ref", "ref", lambda o: o.ref("tot"), TOT),
-    ("const", "const float", lambda o: 2.5 * o.ref("tot"), as_post(2.5) * TOT),
+# (label, post-stage node, the value it must evaluate to, built from Output methods)
+CASES: list[tuple[str, RateOps, Any]] = [
+    ("leaf", Saved(POP), POP_OUT),
+    ("flow leaf", Saved(FLOW), FLOW_OUT),
+    ("ref", TOT, TOT_OUT),
+    ("const float", 2.5 * TOT, 2.5 * TOT_OUT),
+    ("const jax array", TOT + jnp.asarray(2.0), TOT_OUT + jnp.asarray(2.0)),
     (
-        "const",
-        "const jax array",
-        lambda o: o.ref("tot") + jnp.asarray(2.0),
-        TOT + as_post(jnp.asarray(2.0)),
-    ),
-    (
-        "const",
         "const numpy vector",
-        lambda o: o.ref("tot") * np.arange(1.0, 8.0),
-        TOT * as_post(np.arange(1.0, 8.0)),
+        TOT * np.arange(1.0, 8.0),
+        TOT_OUT * np.arange(1.0, 8.0),
     ),
-    ("param", "param", lambda o: o.ref("tot") * Param("scale"), TOT * Param("scale")),
+    ("param", TOT * Param("scale"), TOT_OUT * 3.0),
     (
-        "param",
         "param expression",
-        lambda o: o.ref("tot") * tanh(Param("s")) + Param("scale"),
         TOT * tanh(Param("s")) + Param("scale"),
+        TOT_OUT * TANH_S + 3.0,
     ),
-    ("unary", "neg", lambda o: -o.ref("tot"), -TOT),
-    ("unary", "abs", lambda o: abs(o.ref("tot") - 400.0), abs(TOT - 400.0)),
+    ("neg", -TOT, -TOT_OUT),
+    ("abs", abs(TOT - 400.0), abs(TOT_OUT - 400.0)),
+    ("binary", TOT / (FLOW_TOT + 1.0), TOT_OUT / (FLOW_TOT_OUT + 1.0)),
+    ("rsub", 1000.0 - TOT, 1000.0 - TOT_OUT),
+    ("pow", TOT**2, TOT_OUT**2),
+    ("select", POP_N.select(STATE["I"]), POP_OUT.select(STATE["I"])),
+    ("sum_by", POP_N.sum_by(), POP_OUT.sum_by()),
+    ("sum_by age", POP_N.sum_by(AGE), POP_OUT.sum_by(AGE)),
+    ("sum_by side", FLOW_N.sum_by(AGE, side="dest"), FLOW_OUT.sum_by(AGE, side="dest")),
     (
-        "binary",
-        "binary",
-        lambda o: o.ref("tot") / (o.ref("flow").sum_by() + 1.0),
-        TOT / (FLOW_TOT + 1.0),
-    ),
-    (
-        "binary",
-        "rsub",
-        lambda o: 1000.0 - o.ref("tot"),
-        1000.0 - TOT,
-    ),
-    (
-        "binary",
-        "pow",
-        lambda o: o.ref("tot") ** 2,
-        TOT ** as_post(2),
-    ),
-    (
-        "call",
-        "select",
-        lambda o: o.ref("pop").select(STATE["I"]),
-        PostOp("select", POP_N, (STATE["I"],)),
-    ),
-    ("call", "sum_by", lambda o: o.ref("pop").sum_by(), PostOp("sum_by", POP_N)),
-    ("call", "sum_by age", lambda o: o.ref("pop").sum_by(AGE), PostOp("sum_by", POP_N, (AGE,))),
-    (
-        "call",
-        "sum_by side",
-        lambda o: o.ref("flow").sum_by(AGE, side="dest"),
-        PostOp("sum_by", FLOW_N, (AGE,), (("side", "dest"),)),
-    ),
-    (
-        "call",
         "rolling",
-        lambda o: o.ref("tot").rolling(3, how="sum", center=True, min_periods=1),
-        PostOp(
-            "rolling",
-            TOT,
-            (3,),
-            (("how", "sum"), ("center", True), ("min_periods", 1)),
-        ),
+        TOT.rolling(3, how="sum", center=True, min_periods=1),
+        TOT_OUT.rolling(3, how="sum", center=True, min_periods=1),
     ),
+    ("cumsum", TOT.cumsum(start=1.0), TOT_OUT.cumsum(start=1.0)),
     (
-        "call",
-        "cumsum",
-        lambda o: o.ref("tot").cumsum(start=1.0),
-        PostOp("cumsum", TOT, (), (("start", 1.0), ("end", None))),
-    ),
-    (
-        "call",
         "cumulative_integral",
-        lambda o: o.ref("tot").cumulative_integral(start=1.0),
-        PostOp(
-            "cumulative_integral",
-            TOT,
-            (),
-            (("start", 1.0), ("end", None), ("method", "trapezoid")),
-        ),
+        TOT.cumulative_integral(start=1.0),
+        TOT_OUT.cumulative_integral(start=1.0),
     ),
+    ("midpoint", FLOW_TOT.midpoint(), FLOW_TOT_OUT.midpoint()),
     (
-        "call",
-        "midpoint",
-        lambda o: o.ref("flow").sum_by().midpoint(),
-        PostOp("midpoint", FLOW_TOT),
-    ),
-    (
-        "call",
         "integrate_intervals",
-        lambda o: o.ref("tot").integrate_intervals("simpson"),
-        PostOp("integrate_intervals", TOT, ("simpson",)),
+        TOT.integrate_intervals("simpson"),
+        TOT_OUT.integrate_intervals("simpson"),
     ),
+    ("integrate", TOT.integrate(), TOT_OUT.integrate()),
+    ("at", TOT.at(2.0), TOT_OUT.at(2.0)),
     (
-        "call",
-        "integrate",
-        lambda o: o.ref("tot").integrate(),
-        PostOp("integrate", TOT, ("trapezoid",)),
-    ),
-    ("call", "at", lambda o: o.ref("tot").at(2.0), PostOp("at", TOT, (2.0,))),
-    (
-        "call",
         "at_times",
-        lambda o: o.ref("tot").at_times(np.array([0.0, 2.0, 5.0])),
-        PostOp("at_times", TOT, (np.array([0.0, 2.0, 5.0]),)),
+        TOT.at_times(np.array([0.0, 2.0, 5.0])),
+        TOT_OUT.at_times(np.array([0.0, 2.0, 5.0])),
     ),
     (
-        "defer",
         "defer positional and keyword",
-        lambda o: defer(_kernel)(o.ref("tot"), Param("scale"), shift=2.0),
-        Defer(_kernel, TOT, Param("scale"), shift=2.0),
+        defer(_kernel)(TOT, Param("scale"), shift=2.0),
+        TOT_OUT.with_values(_kernel(TOT_OUT, 3.0, shift=2.0)),
     ),
     (
-        "defer",
         "defer two outputs",
-        lambda o: defer(_sum_pair)(o.ref("tot"), o.ref("pop").sum_by()),
-        Defer(_sum_pair, TOT, PostOp("sum_by", POP_N)),
+        defer(_sum_pair)(TOT, POP_N.sum_by()),
+        TOT_OUT.with_values(_sum_pair(TOT_OUT, POP_OUT.sum_by())),
     ),
-    ("array", "array", lambda o: o.ref("tot").array(), PostOp("array", TOT)),
-    (
-        "scalar",
-        "scalar",
-        lambda o: o.ref("tot").at(2.0).scalar(),
-        PostOp("scalar", PostOp("at", TOT, (2.0,))),
-    ),
+    ("array", TOT.array(), TOT_OUT.array()),
+    ("scalar", TOT.at(2.0).scalar(), TOT_OUT.at(2.0).scalar()),
     (
         "with_values",
-        "with_values",
-        lambda o: o.ref("tot").with_values(o.ref("tot").array() * 2.0),
-        PostOp("with_values", TOT, (PostOp("array", TOT) * 2.0,)),
+        TOT.with_values(TOT.array() * 2.0),
+        TOT_OUT.with_values(TOT_OUT.array() * 2.0),
     ),
     (
-        "defer",
         "defer on arrays only",
-        lambda o: defer(_array_fn)(o.ref("tot").array(), Param("scale")),
-        Defer(_array_fn, PostOp("array", TOT), Param("scale")),
+        defer(_array_fn)(TOT.array(), Param("scale")),
+        _array_fn(TOT_OUT.array(), 3.0),
     ),
 ]
 
 
-def test_parity_table_covers_every_kind_and_call() -> None:
-    kinds = {case[0] for case in CASES}
-    assert kinds == set(_Kind.__value__.__args__)
-    called = {case[1] for case in CASES}
+def _assert_same(got: Any, want: Any) -> None:
+    """Same kind (``Output`` or array); for an ``Output`` the same times, dims and dtype."""
+    assert isinstance(got, Output) == isinstance(want, Output)
+    if isinstance(want, Output):
+        assert got.dims == want.dims
+        np.testing.assert_array_equal(np.asarray(got.times.values), np.asarray(want.times.values))
+    assert _data(got).dtype == _data(want).dtype
+    assert jnp.shape(_data(got)) == jnp.shape(_data(want))
+    np.testing.assert_allclose(np.asarray(_data(got)), np.asarray(_data(want)), rtol=1e-6)
+
+
+def test_parity_table_covers_every_call() -> None:
+    labels = [case[0] for case in CASES]
+    assert len(set(labels)) == len(labels)  # names are unique
     for method in OUTPUT_CALLS:
         assert any(
-            isinstance(case[3], PostOp) and case[3].method == method for case in CASES
+            isinstance(case[1], PostOp) and case[1].method == method for case in CASES
         ), method
-    assert called  # names are unique
-    assert len(called) == len(CASES)
+    for method in ("array", "scalar", "with_values"):
+        assert any(isinstance(case[1], PostOp) and case[1].method == method for case in CASES)
 
 
-@pytest.mark.parametrize("case", CASES, ids=[c[1] for c in CASES])
-def test_eval_post_matches_output_set(case: tuple[_Kind, str, Any, RateOps]) -> None:
-    _kind, _label, build, node = case
-    want = _old(build, PARAMS)
-    got = _new(node, PARAMS)
-    assert jnp.shape(got) == jnp.shape(want)
-    np.testing.assert_allclose(np.asarray(got), np.asarray(want), rtol=1e-6)
+@pytest.mark.parametrize("case", CASES, ids=[c[0] for c in CASES])
+def test_eval_post_gives_the_output_method_values(case: tuple[str, RateOps, Any]) -> None:
+    _label, node, want = case
+    _assert_same(_eval(node, PARAMS), want)
 
 
-@pytest.mark.parametrize("case", CASES, ids=[c[1] for c in CASES])
-def test_eval_post_matches_output_set_under_jit(case: tuple[_Kind, str, Any, RateOps]) -> None:
-    _kind, _label, build, node = case
-    want = jax.jit(lambda p: _old(build, p))(PARAMS)
+@pytest.mark.parametrize("case", CASES, ids=[c[0] for c in CASES])
+def test_eval_post_gives_the_same_values_under_jit(case: tuple[str, RateOps, Any]) -> None:
+    _label, node, want = case
     got = jax.jit(lambda p: _new(node, p))(PARAMS)
-    np.testing.assert_allclose(np.asarray(got), np.asarray(want), rtol=1e-6)
-    np.testing.assert_allclose(np.asarray(got), np.asarray(_old(build, PARAMS)), rtol=1e-5)
+    np.testing.assert_allclose(np.asarray(got), np.asarray(_data(want)), rtol=1e-5)
 
 
 def test_parity_values_are_not_trivial() -> None:
@@ -350,8 +299,8 @@ def test_shared_node_is_evaluated_once() -> None:
 
 def test_run_stage_subtree_needs_params_only_when_it_reads_them() -> None:
     clipped = maximum(TOT, 2.5)
-    old = _old_set(lambda o: maximum(o.ref("tot"), 2.5)).evaluate(RESULT, None, names=["x"])["x"]
-    np.testing.assert_allclose(np.asarray(_new(clipped, None)), np.asarray(_data(old)))
+    want = Output._combine(TOT_OUT, 2.5, "maximum")
+    np.testing.assert_allclose(np.asarray(_new(clipped, None)), np.asarray(_data(want)))
     with pytest.raises(ValueError, match="params=None"):
         _new(TOT * Param("scale"), None)
     with pytest.raises(ValueError, match="params=None"):
@@ -417,8 +366,11 @@ def test_as_post_dispatch() -> None:
     assert isinstance(as_post(3), PostValue) and as_post(3).value == 3
     assert isinstance(as_post(True), PostValue) and as_post(True).value is True
     assert isinstance(as_post(np.int64(4)), PostValue)
-    assert as_post(2.5) == Const(2.5)
-    assert isinstance(as_post(jnp.ones(3)), PostValue)
+    # Plain values pass through as PostValue with their type and dtype as written.
+    for plain in (2.5, np.float32(2.5), np.arange(3), np.array([True, False]), jnp.ones(3)):
+        node = as_post(plain)
+        assert isinstance(node, PostValue) and node.value is plain
+    assert as_post(Const(2.5)) == Const(2.5)
     with pytest.raises(TypeError, match="str"):
         as_post("x")
     assert _is_numeric(jnp.ones(2))
@@ -482,10 +434,65 @@ def test_importing_expr_first_works_in_a_fresh_interpreter() -> None:
     assert proc.stdout.strip() == "at"
 
 
-def test_outputset_still_uses_the_moved_helpers() -> None:
+def test_outputset_uses_the_expr_helpers() -> None:
     from summer4.results import expr, outputset
 
-    assert outputset._CALLS is expr.OUTPUT_CALLS
     assert outputset._is_numeric is expr._is_numeric
-    assert outputset._apply_deferred is expr.apply_deferred
-    assert isinstance(OutputExpr.ref("a"), OutputExpr)
+    assert OutputSet().ref("a") == OutputRef("a")
+
+
+def test_post_op_equality_is_identity_so_array_arguments_are_safe() -> None:
+    first = PostOp("at_times", TOT, (np.array([0.0, 1.0]),))
+    second = PostOp("at_times", TOT, (np.array([0.0, 1.0]),))
+    assert first == first and first != second
+    assert len({first, second}) == 2
+
+
+def test_eval_post_classifies_each_node_once() -> None:
+    node = TOT
+    for _ in range(40):
+        node = node + 1.0
+    stages: dict[int, Any] = {}
+    outputs = _base_set()
+    named = outputs.evaluate(RESULT, PARAMS, names=["pop", "flow", "tot"])
+    eval_post(
+        node,
+        result=RESULT,
+        params=PARAMS,
+        key_for=_key_for(outputs),
+        computed={n: named[n] for n in ("pop", "flow", "tot")},
+        memo={},
+        stages=stages,
+    )
+    assert stages[id(node)] == "post"
+    assert len(stages) >= 41
+
+
+def test_operators_coerce_with_as_post_whenever_an_operand_is_post() -> None:
+    prod = TOT * 2
+    assert isinstance(prod.right, PostValue) and type(prod.right.value) is int
+    two = 2 * TOT
+    assert isinstance(two.left, PostValue) and type(two.left.value) is int
+    single = TOT * np.float32(1.5)
+    assert isinstance(single.right, PostValue) and type(single.right.value) is np.float32
+    with_array = TOT * jnp.ones(3)
+    assert isinstance(with_array.right, PostValue)
+    assert isinstance(Saved(POP) + 1, BinOp)
+    assert isinstance(np.maximum(TOT, jnp.ones(3)).right, PostValue)
+    assert isinstance(maximum(TOT, np.ones(3)).right, PostValue)
+    assert isinstance(clip(TOT, 1.0, 3.0), BinOp)
+
+
+def test_a_deferred_function_receives_plain_values_as_written() -> None:
+    seen: dict[str, Any] = {}
+
+    def record(series: Any, a: Any, b: Any, c: Any, d: Any) -> Any:
+        seen.update(a=a, b=b, c=c, d=d)
+        return _data(series)
+
+    node = defer(record)(TOT, 3, True, np.arange(3), np.float32(1.5))
+    _eval(node, PARAMS)
+    assert type(seen["a"]) is int and seen["a"] == 3
+    assert type(seen["b"]) is bool and seen["b"] is True
+    assert np.asarray(seen["c"]).dtype == np.arange(3).dtype
+    assert type(seen["d"]) is np.float32
