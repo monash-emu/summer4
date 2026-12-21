@@ -36,6 +36,8 @@ note into `plans/<slug>.plan.md` when it becomes scheduled work.
   than by `vmap` (Kiribati W7, `CX60`).
 - [`mcmc-run-save-load-tail-ess.md`](mcmc-run-save-load-tail-ess.md) — `MCMCRun.save` / `load`
   and tail ESS in `StopRule` (Kiribati W8, `CX61`).
+- [`smooth-interpolators.md`](smooth-interpolators.md) — one Hermite factory (`order` ×
+  knot-derivative rule) for gradient- and Hessian-friendly interpolation; today's sigmoidal is C0.
 - [`bayesian-model-coordinate-map.md`](bayesian-model-coordinate-map.md) — a joint coordinate
   map on `BayesianModel` (Kiribati W9 and W11, `CX62`).
 - [`sa-multichain-init.md`](sa-multichain-init.md) — `bm.sample("sa", num_chains>1)`

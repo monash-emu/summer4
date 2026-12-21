@@ -1,0 +1,244 @@
+<title>Smooth Interpolators Compared</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Sans+3:ital,wght@0,400;0,600;0,700;1,400&family=Space+Grotesk:wght@500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: one reading column (~68ch) with figures allowed to run wider; a findings strip up top. */
+:root {
+  --bg: #f7f8f7;
+  --surface: #ffffff;
+  --ink: #1c1f22;
+  --ink-2: #4a5056;
+  --muted: #7d848a;
+  --axis: #a3a9ad;
+  --grid: #e1e4e3;
+  --rule: #d9dddc;
+  --accent: #1a7f6b;
+  --code-bg: #eef1f0;
+  --s-blue: #2a78d6; --s-orange: #eb6834; --s-aqua: #1baf7a; --s-yellow: #eda100;
+  --s-magenta: #e87ba4; --s-green: #008300; --s-violet: #6250d6; --s-red: #e34948;
+  --font-body: "Source Sans 3", "Segoe UI", system-ui, sans-serif;
+  --font-head: "Space Grotesk", "Source Sans 3", system-ui, sans-serif;
+  --font-data: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #161819; --surface: #1d2021; --ink: #ebeae6; --ink-2: #bfc3c2; --muted: #8e9597;
+  --axis: #6c7375; --grid: #2e3334; --rule: #33393a; --accent: #4cc3a6; --code-bg: #24292a;
+  --s-blue: #3987e5; --s-orange: #d95926; --s-aqua: #199e70; --s-yellow: #c98500;
+  --s-magenta: #d55181; --s-green: #0ca30c; --s-violet: #9085e9; --s-red: #e66767;
+  color-scheme: dark; } }
+:root[data-theme="dark"] {
+  --bg: #161819; --surface: #1d2021; --ink: #ebeae6; --ink-2: #bfc3c2; --muted: #8e9597;
+  --axis: #6c7375; --grid: #2e3334; --rule: #33393a; --accent: #4cc3a6; --code-bg: #24292a;
+  --s-blue: #3987e5; --s-orange: #d95926; --s-aqua: #199e70; --s-yellow: #c98500;
+  --s-magenta: #d55181; --s-green: #0ca30c; --s-violet: #9085e9; --s-red: #e66767;
+  color-scheme: dark; }
+
+body { background: var(--bg); color: var(--ink); font-family: var(--font-body); font-size: 17px; line-height: 1.6; }
+.page { max-width: 1040px; margin: 0 auto; padding-block: 48px 96px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  display: grid; gap: 28px; }
+.prose { max-width: 70ch; display: grid; gap: 14px; min-width: 0; }
+.prose > * { margin: 0; }
+header { display: grid; gap: 10px; }
+.eyebrow { font-family: var(--font-data); font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--accent); margin: 0; }
+h1 { font-family: var(--font-head); font-weight: 600; font-size: clamp(30px, 5vw, 42px); line-height: 1.12; margin: 0; text-wrap: balance; }
+h2 { font-family: var(--font-head); font-weight: 600; font-size: 25px; line-height: 1.2; margin: 26px 0 0; text-wrap: balance; }
+h3 { font-family: var(--font-head); font-weight: 500; font-size: 19px; margin: 8px 0 0; }
+.lede { font-size: 19px; color: var(--ink-2); max-width: 66ch; margin: 0; }
+code, .mono { font-family: var(--font-data); font-size: 0.86em; background: var(--code-bg); padding: 1px 5px; border-radius: 4px; }
+pre { font-family: var(--font-data); font-size: 13.5px; line-height: 1.5; background: var(--code-bg); padding: 14px 16px; border-radius: 6px; overflow-x: auto; margin: 0; }
+pre code { background: none; padding: 0; font-size: inherit; }
+ul, ol { padding-left: 22px; display: grid; gap: 6px; }
+a { color: var(--accent); }
+hr { border: 0; border-top: 1px solid var(--rule); margin: 8px 0; width: 100%; }
+
+.findings { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; }
+.finding { background: var(--surface); border: 1px solid var(--rule); border-radius: 8px; padding: 14px 16px; display: grid; gap: 6px; align-content: start; min-width: 0; }
+.finding .k { font-family: var(--font-data); font-size: 11.5px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.finding p { margin: 0; font-size: 15.5px; line-height: 1.45; }
+
+figure { margin: 0; display: grid; gap: 10px; min-width: 0; }
+.plot { background: var(--surface); border: 1px solid var(--rule); border-radius: 8px; padding: 14px 12px 8px; overflow-x: auto; }
+.plot svg { display: block; width: 100%; min-width: 620px; height: auto; color: var(--ink); }
+.plot svg text { font-family: var(--font-data) !important; }
+figcaption { font-size: 15px; color: var(--ink-2); max-width: 78ch; line-height: 1.5; }
+figcaption b { color: var(--ink); }
+
+.tablewrap { overflow-x: auto; background: var(--surface); border: 1px solid var(--rule); border-radius: 8px; }
+table { border-collapse: collapse; width: 100%; font-size: 15px; min-width: 640px; }
+th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--rule); vertical-align: top; }
+th { font-family: var(--font-data); font-weight: 500; font-size: 12px; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
+tr:last-child td { border-bottom: 0; }
+td.yes { color: var(--accent); font-weight: 600; }
+td.no { color: var(--s-red); font-weight: 600; }
+td.num { font-family: var(--font-data); font-variant-numeric: tabular-nums; font-size: 14px; }
+
+.callout { border-left: 3px solid var(--accent); padding: 4px 0 4px 16px; display: grid; gap: 8px; }
+.callout p { margin: 0; }
+footer { color: var(--muted); font-size: 14px; }
+</style>
+
+<div class="page">
+<header>
+  <p class="eyebrow">summer4 · design study · 1 Dec 2026</p>
+  <h1>Smooth interpolators compared</h1>
+  <p class="lede">The proposed Hermite factory (an <code>order</code> and a knot-derivative rule) set against the interpolators we already use, piecewise cosine and summer2's sigmoidal. Then calibrated step functions such as intervention windows, with an experiment showing what each choice does to NUTS's gradients, and worked examples (random-walk Rt, interventions, interpolated input data) in diffrax and numpyro today and in the proposed summer4 API.</p>
+</header>
+
+<section class="findings" aria-label="Key findings">
+  <div class="finding"><span class="k">Sigmoidal default</span><p>At sharpness 1 the slope at each knot is 0.96 of the linear slope, so it bends at every knot almost as much as linear interpolation.</p></div>
+  <div class="finding"><span class="k">Cosine</span><p>C1, bounded and local. Smoothstep has the same knot conditions and is never more than 1.0% of a segment's rise away from it.</p></div>
+  <div class="finding"><span class="k">Overshoot</span><p>The <code>spline</code> and <code>centred</code> rules overshoot near plateaus (above 1.0 here). Cosine, sigmoidal, <code>flat</code> and <code>monotone</code> never leave the range between neighbouring knots.</p></div>
+  <div class="finding"><span class="k">Hard windows</span><p>Autodiff gives exactly zero for a calibrated start under both diffrax and Euler. Even with a correct gradient, a binned likelihood has kinks at every observation time and here two peaks.</p></div>
+  <div class="finding"><span class="k">Under NUTS</span><p>Chains with a hard calibrated window never left their starting values (R-hat ≈ 2000). With <code>jump_ts</code> they mix; with a ramp they mix in half the leapfrog steps.</p></div>
+  <div class="finding"><span class="k">Fix</span><p>Smooth ramps of width <i>w</i>, the two-knot <code>flat</code> Hermite, give gradients that match finite differences on every backend. They fit the factory as one primitive.</p></div>
+</section>
+
+<div class="prose">
+<h2>1 · The shape of one segment</h2>
+<p>Every interpolator here except the splines blends between two neighbouring knots. The value is <code>y0 + h(u)·(y1 − y0)</code>, where <code>u</code> runs from 0 to 1 across the segment, so they differ only in the blend <code>h</code>. Its slope at <code>u = 0</code> and <code>u = 1</code> decides whether the curve is smooth at the knots.</p>
+</div>
+<figure>
+  <div class="plot">{{fig1_segment}}</div>
+  <figcaption><b>Figure 1.</b> Blend shapes on one segment. The slope is in units of the segment's secant, and curvature in secant per segment length. Sigmoidal at sharpness 1 is almost a straight line with slope 0.96 at both ends. At sharpness 10 the end slope falls to 0.067, but curvature peaks at about ±10. Cosine and smoothstep both reach zero slope at the knots. Their curvature jumps there, from about ±4.9 (cosine) or ±6 (smoothstep) to whatever the next segment has. Only smootherstep (order 2) brings curvature to zero at the ends as well.</figcaption>
+</figure>
+
+<div class="prose">
+<h2>2 · Existing interpolators on policy-like knots</h2>
+<p>The knots below mimic a time-varying input: a plateau, a sharp drop between two close knots (days 35 and 40), a slow recovery and a late rise. The three panels show the curve and its first and second derivatives in time. A derivative that jumps is what the ODE solver's error control sees as a bend. Grey verticals mark the knots.</p>
+</div>
+<figure>
+  <div class="plot">{{fig2_existing}}</div>
+  <figcaption><b>Figure 2.</b> Linear and sigmoidal (s = 1) have slopes that jump at every knot and are nearly indistinguishable. Sigmoidal at s = 10 is almost flat at the knots but packs each change into the middle of its segment, so its curvature swings hard. Cosine has a continuous slope and a curvature that jumps at each knot: C1, as designed.</figcaption>
+</figure>
+
+<div class="prose">
+<h2>3 · The proposed Hermite factory on the same knots</h2>
+<p>Same knots, four of the proposed specs. Every curve passes through the knots. They differ in the knot derivatives each rule chooses.</p>
+</div>
+<figure>
+  <div class="plot">{{fig3_proposed}}</div>
+  <figcaption><b>Figure 3.</b> <b>flat, order 2</b> (smootherstep) is the C2 version of cosine: still flat at every knot, now with continuous curvature. <b>centred, order 2</b> is C2 without the pauses, but it rises above 1.0 before day 20 because the slope at day 20 points into the drop. <b>spline, order 1</b> is a clamped cubic spline (C2): it overshoots above 1.0 and sags to about 0.52 between days 60 and 90, below both neighbouring knots. <b>monotone, order 1</b> stays inside every pair of neighbouring knots, at the cost of curvature that jumps (C1).</figcaption>
+</figure>
+
+<div class="prose">
+<h2>4 · Dense knots: a random-walk process</h2>
+<p>For a random-walk Rt with a knot every 10 days, the pause at each knot is no longer a detail. A flat-at-the-knots interpolator forces the slope back to zero ten times, whatever the data say. That puts a hidden prior on the shape of the process.</p>
+</div>
+<figure>
+  <div class="plot">{{fig4_randomwalk}}</div>
+  <figcaption><b>Figure 4.</b> Cosine's slope returns to zero at each knot (look at days 40 to 90 in the lower panel, where the trend is steady but cosine's slope wobbles). The centred, spline and monotone rules carry the slope through the knots. The curves differ only slightly, but the slope is what enters the dynamics, and the wobble is extra structure the solver has to resolve.</figcaption>
+</figure>
+
+<div class="prose">
+<h2>5 · A breakpoint as a parameter</h2>
+<p>summer4 lets breakpoints be rate expressions, so a knot's time can be calibrated. Here the middle of five knots moves from day 36 to day 64 and the curve is read at day 50, the way a likelihood term would read it. When the knot passes the observation, the interpolant's smoothness in time becomes smoothness in the parameter. The panels show the value, the gradient NUTS uses, and the second derivative that Hessian-based tools (Laplace approximations, Newton steps, Riemannian HMC) use.</p>
+</div>
+<figure>
+  <div class="plot">{{fig5_breakpoint}}</div>
+  <figcaption><b>Figure 5.</b> Linear and sigmoidal (s = 1) have a gradient that jumps at b = 50. Cosine's gradient is continuous but its second derivative jumps. Both order-2 specs are smooth through the crossing in all three panels. When the curve feeds an ODE rather than the likelihood directly, integration adds one more order of smoothness in the parameter, but the adaptive solver still sees the bend in time.</figcaption>
+</figure>
+
+<div class="prose">
+<h2>6 · Where the existing interpolators are better</h2>
+<p>The comparison is not one-sided. Cosine and sigmoidal share properties the more flexible rules give up, and some of those matter in epidemiological models.</p>
+</div>
+<div class="tablewrap">
+<table>
+  <thead><tr><th>Property</th><th>cosine</th><th>sigmoidal</th><th>flat (order 1 / 2)</th><th>centred</th><th>spline</th><th>monotone</th></tr></thead>
+  <tbody>
+    <tr><td>Smoothness in time</td><td class="num">C1</td><td class="num">C0 (≈C1 at s ≥ 20)</td><td class="num">C1 / C2</td><td class="num">C1 / C2</td><td class="num">C2</td><td class="num">C1</td></tr>
+    <tr><td>Stays between neighbouring knots</td><td class="yes">yes</td><td class="yes">yes</td><td class="yes">yes</td><td class="no">no</td><td class="no">no</td><td class="yes">yes</td></tr>
+    <tr><td>Local (a knot moves two segments)</td><td class="yes">yes</td><td class="yes">yes</td><td class="yes">yes</td><td class="yes">yes (four)</td><td class="no">no, global</td><td class="yes">yes (four)</td></tr>
+    <tr><td>Slope carried through knots</td><td class="no">no, pauses</td><td class="no">no</td><td class="no">no, pauses</td><td class="yes">yes</td><td class="yes">yes</td><td class="yes">yes</td></tr>
+    <tr><td>Tunable transition sharpness</td><td class="no">no</td><td class="yes">yes, one dial</td><td>via ramp width (§7)</td><td class="no">no</td><td class="no">no</td><td class="no">no</td></tr>
+    <tr><td>Results match existing fits</td><td class="yes">yes</td><td class="yes">yes (summer2)</td><td>within 1% of cosine</td><td class="no">no</td><td class="no">no</td><td class="no">no</td></tr>
+  </tbody>
+</table>
+</div>
+<div class="prose">
+<h3>Advantages of cosine</h3>
+<ul>
+  <li><b>Bounded.</b> The curve never leaves the range of its two knots, so a proportion stays in [0, 1] and a rate stays positive without a transform. Figure 3's spline would produce a case-detection ratio above 1 from inputs that never exceed it.</li>
+  <li><b>Local and readable.</b> A knot means "this level, on this date", and editing one knot changes only its two segments. Policy inputs are usually written this way.</li>
+  <li><b>Smooth everywhere but the knots.</b> Inside a segment it is C∞. With sparse knots the solver meets only a handful of curvature jumps.</li>
+  <li><b>A track record.</b> Existing calibrations and users' intuition were built on it.</li>
+  <li>Compared with smoothstep, cosine is slightly gentler at the knots (curvature jump about 4.9 against 6 in Figure 1's units) and slightly steeper mid-segment (peak slope 1.57 against 1.5 times the secant). Neither difference is likely to matter, and a polynomial costs less than a cosine.</li>
+</ul>
+<h3>Advantages of sigmoidal</h3>
+<ul>
+  <li><b>One dial from linear to step.</b> Sharpness lets a modeller say how abrupt a change was without adding knots. At s ≥ 20 it behaves as a smooth staircase: the end slope is under 0.001 of the secant, so in practice its gradients are well behaved.</li>
+  <li><b>Bounded and local,</b> like cosine.</li>
+  <li><b>summer2 parity,</b> for models ported from summer2.</li>
+</ul>
+<p>Its weaknesses are the default (s = 1 is effectively linear) and the coupling between transition width and segment length: a change across a 40-day segment ramps four times more slowly than one across a 10-day segment at the same sharpness. The change also sits at the segment midpoint, so a calibrated knot time is not the time anything changes. Sharpness is a fixed float, so it cannot be calibrated.</p>
+<h3>What the proposal should take from them</h3>
+<ul>
+  <li><b>Bounded by default.</b> Default the factory to a bounded rule (<code>flat</code> or <code>monotone</code>), and treat <code>centred</code> and <code>spline</code> as opt-in for quantities that can safely overshoot or are modelled on a log scale.</li>
+  <li><b>Keep a sharpness-like control,</b> as an explicit, calibratable ramp width rather than a curvature constant (next section).</li>
+  <li><b>Fill the gap for random walks.</b> Neither existing scheme is a good fit there, because a random-walk process should carry its slope through the knots. That is where <code>centred</code> or <code>monotone</code> (on log values) earn their place.</li>
+</ul>
+</div>
+
+<div class="prose">
+<h2>7 · Calibrated step functions and windows</h2>
+<p>Code of the form below is everywhere in intervention models:</p>
+<pre><code>if intervention_start &lt; t &lt; intervention_end:
+    out = 1.0
+else:
+    out = 0.0</code></pre>
+<p>Under JAX this becomes <code>jnp.where</code>. Its derivative with respect to <code>intervention_start</code> is zero wherever it is defined. The true sensitivity of the trajectory to the start time comes from the jump moving, which is a Dirac term autodiff cannot see. The experiment below calibrates the start of a window that cuts transmission by 60% from the start until day 60. It uses an SIR model with daily Poisson incidence data generated with a true start of day 30. Each panel compares the autodiff gradient with a finite difference of the log-likelihood across 321 start values.</p>
+</div>
+<figure>
+  <div class="plot">{{fig7_experiment}}</div>
+  <figcaption><b>Figure 6.</b> <b>Top:</b> the log-likelihood near its peak. <b>hard · diffrax</b> has two local maxima (about 29.75 and 30.2) separated by a kink at day 30. <b>hard · Euler</b> is a staircase with one tread per 0.25-day step. <b>Panels:</b> autodiff (colour) against finite differences (grey). Hard windows give an autodiff gradient of exactly zero under diffrax (Tsit5, PID controller as summer4 configures it) and under fixed-step Euler. Passing the traced start to diffrax as <code>jump_ts</code> makes autodiff match finite differences (median relative error 2×10⁻⁴), because the step boundary then moves with the parameter. The likelihood itself is still kinked at every daily observation boundary. The logistic and order-2 ramp windows (width 7 days) agree with finite differences on both solvers, with median relative error 2×10⁻⁵ to 2×10⁻⁴.</figcaption>
+</figure>
+<div class="prose">
+<h3>Why jump_ts is not enough on its own</h3>
+<p>With a hard step, the term in <code>∂LL/∂start</code> that comes from the moving jump lands in the single observation bin that contains the start. When the start crosses a day boundary, that term moves to the next bin, where the residual weight <code>data/μ − 1</code> is different. The gradient therefore jumps at every observation time (the sawtooth in the two "hard · diffrax" panels), and the likelihood can grow extra local maxima. This is a property of the model, not the solver, and it is the "likelihood kink" a hard window causes. A ramp spreads the same term across <i>w</i> days of bins, which removes it.</p>
+
+<h3>The friendlier alternative: ramps</h3>
+<p>Replace the indicator with a smooth ramp of width <i>w</i>, the time the intervention takes to come into effect:</p>
+<pre><code>window(t) = ramp(t; start, w) · (1 − ramp(t; end, w))
+ramp(t; a, w) = h(clip((t − a)/w + ½, 0, 1))      # h = smoothstep (C1) or smootherstep (C2)</code></pre>
+</div>
+<figure>
+  <div class="plot">{{fig6_windows}}</div>
+  <figcaption><b>Figure 7.</b> <b>Left:</b> hard, logistic and ramp windows. The logistic ramp is scaled to the same peak slope as smoothstep. It is C∞ but never exactly 0 or 1, so the intervention leaks slightly before its start (0.25% one width before). The compact ramps are exactly 0 and 1 outside <code>start ± w/2</code>. <b>Right:</b> the product form as start and end approach each other. The window shrinks smoothly and stays in [0, 1], so a sampler that pushes <code>end</code> towards <code>start</code> never sees an invalid curve.</figcaption>
+</figure>
+<div class="prose">
+<ul>
+  <li><b>Choosing w.</b> It is a modelling statement: how long the intervention took to bite. Keep it at least one observation interval and a few solver steps. It can be calibrated with a prior kept away from zero. As <i>w</i> shrinks to zero the hard window and its sawtooth gradient come back.</li>
+  <li><b>Backends.</b> Ramps work on every backend, including fixed-step Euler, where hard windows give no gradient at all.</li>
+  <li><b>Hessians.</b> For Hessian-friendliness use the order-2 ramp (smootherstep) or the logistic.</li>
+</ul>
+
+<h3>Does it fit the interpolator model?</h3>
+<p>Yes, in two ways that share one primitive.</p>
+<ol>
+  <li><b>A ramp is the two-knot <code>flat</code> Hermite:</b> knots at <code>a − w/2</code> and <code>a + w/2</code> with values 0 and 1. Order 1 is smoothstep and order 2 is smootherstep, exactly the curves in Figure 1. A staircase with change times <code>bᵢ</code> could be written as a <code>flat</code> Hermite on doubled knots <code>bᵢ ± w/2</code>. That requires the doubled knots to stay in order, which a sampler can break.</li>
+  <li><b>So build steps and windows from ramps by arithmetic:</b> <code>f(t) = v₀ + Σᵢ (vᵢ − vᵢ₋₁) · ramp(t; bᵢ, w)</code>. This is linear in the levels, smooth in the change times, and valid in any order, because crossing change times simply overlap. Windows use the product form above. summer4's rate expressions already support this arithmetic, so the factory gains one primitive, <code>interp.ramp(arg, at, width, order)</code>, with <code>at</code> and <code>width</code> as rate expressions. No new step or window kinds are needed.</li>
+</ol>
+<p>This also takes over the job sigmoidal's sharpness does today. A smooth staircase with an explicit, calibratable transition width, centred on the change time rather than the segment midpoint, is <code>Σ ramp</code>.</p>
+
+<div class="callout">
+  <p><b>Separately,</b> the experiment shows that summer4's diffrax backend should collect the breakpoints of every C0 node (<code>step</code> and <code>linear</code> kinds, constant or calibrated) into <code>PIDController(jump_ts=…)</code>. Breakpoints are run-stage rate expressions, so they are already available when the solve starts. This makes existing hard-step models give correct gradients under diffrax and removes the step-rejection noise at linear knots. It does not remove the binned-likelihood kinks, and it cannot help the Euler backend, so ramps stay the recommendation for anything calibrated.</p>
+</div>
+
+<h2>8 · Changes to the proposal</h2>
+<ul>
+  <li><b>Add <code>interp.ramp(arg, at, width, order)</code>,</b> the two-knot <code>flat</code> Hermite, documented with the staircase sum and window product as recipes, not kinds.</li>
+  <li><b>Default to a bounded rule.</b> Make <code>interp.Hermite()</code> default to <code>flat</code> or <code>monotone</code>, and mark <code>centred</code> and <code>spline</code> as able to overshoot.</li>
+  <li><b>Wire up <code>jump_ts</code>.</b> The diffrax backend gathers C0 breakpoints into <code>jump_ts</code> (a change worth making whether or not the factory lands).</li>
+  <li><b>Warn on hard calibrated breakpoints.</b> Calibration warns when a <code>step</code> node's breakpoints are parameters, with a pointer to <code>ramp</code>.</li>
+  <li><b>Accept one array-valued expression for knot values</b> (<code>Param("log_rt")</code>), so a random walk built in <code>prepare_fn</code> feeds the interpolant directly (§10).</li>
+  <li><b>Wrap, don't replace, the user's step-size controller</b> when adding jump times: <code>diffrax.ClipStepSizeController(controller, jump_ts=…)</code> (§11).</li>
+  <li><b>Keep <code>sigmoidal</code> for parity.</b> Document it as C0 at its default, with <code>Σ ramp</code> as the smooth replacement for its high-sharpness use.</li>
+</ul>
+
+<hr>
+<footer>
+  <p>Method: reference implementations in JAX (float64). The Hermite rules match <code>scipy.interpolate</code> to 1×10⁻¹⁵ (clamped <code>CubicSpline</code>, <code>CubicHermiteSpline</code> with the centred slopes). Order-2 continuity was checked with nested <code>jax.grad</code> at each knot: value, slope and curvature continuous, third derivative jumps. Experiment: diffrax 0.7.2 Tsit5 with <code>PIDController(rtol=1e-6, atol=1e-9)</code> (summer4's settings), Euler at dt = 0.25, finite differences on a 0.025-day grid of start values. Worked examples: <code>smooth.py</code> (reference module) and <code>examples.py</code>, NUTS through numpyro 0.18.0. Scripts: <code>interps.py</code>, <code>window_experiment.py</code>, <code>plots.py</code>, <code>plots_examples.py</code>, kept beside <code>futureplans/smooth-interpolators.md</code> on the <code>docs/smooth-interpolators</code> branch.</p>
+</footer>
+</div>
