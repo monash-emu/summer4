@@ -1,6 +1,8 @@
 # posterior_runs assumes every named output is one time series
 
-**Status:** open. Not scheduled. Noticed on `feat/time-free-outputs`.  
+**Resolved (step 54, branch `feat/posterior-runs-non-series`).** `PosteriorRuns.arrays` and
+`array_names` hold time-free and array-valued outputs as `(draw, ...)` arrays beside the unchanged
+series block; `array_quantiles` summarises the scalar ones. Noticed on `feat/time-free-outputs`.  
 **Where:** `_run_scenario_draws` and `_series_1d` in
 `src/summer4/epi/calibration/posterior_runs.py`.
 

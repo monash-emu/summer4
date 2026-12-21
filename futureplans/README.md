@@ -92,3 +92,5 @@ note into `plans/<slug>.plan.md` when it becomes scheduled work.
   of an output expression raise `TypeError`; use the post-ops (step 53).
 - [`saved-expr-multi-property.md`](saved-expr-multi-property.md) — a saved expression grouped by
   two properties, or per compartment or per edge, is refused (step 53).
+- [`posterior-runs-non-series-outputs.md`](posterior-runs-non-series-outputs.md) —
+  **resolved**: `posterior_runs` keeps time-free and array outputs in `PosteriorRuns.arrays` (step 54).
