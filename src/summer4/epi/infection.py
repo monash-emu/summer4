@@ -9,8 +9,10 @@ from typing import Any
 
 from summer4.enums import coerce_strenum
 from summer4.epi.mixing import MixingMatrix
+from summer4.flows._stage_markers import Step
 from summer4.flows.rates import (
     Capture,
+    Number,
     RateOps,
     as_rate,
     register_rate_eval,
@@ -24,8 +26,7 @@ class FOIKind(StrEnum):
     """Built-in force-of-infection shapes.
 
     Prefer these members at call sites. Bare strings such as ``"frequency"`` are
-    still accepted and coerced. Custom shapes use a callable
-    ``kind(infectious, denominator) -> GroupedRate`` instead.
+    still accepted and coerced. Custom shapes use ``custom_kind(fn, *args)`` instead.
     """
 
     FREQUENCY = "frequency"
@@ -40,11 +41,35 @@ class InfectiousnessNormalize(StrEnum):
     MEAN = "mean"
 
 
-type FOIKindArg = FOIKind | str | Callable[..., Any]
+@dataclass(frozen=True, init=False)
+class custom_kind:
+    """A custom force-of-infection shape: ``fn(infectious, denominator, *args)``.
+
+    ``fn`` receives the group-summed infectious pool and denominator as
+    :class:`~summer4.flows.compiled.GroupedRate` values, followed by each rate
+    expression in ``args`` evaluated at the flow's stage, so a parameter such as
+    ``Param("k")`` reaches the function as a number. It must return a
+    ``GroupedRate``. Wrap ``fn`` with :func:`~summer4.flows.rates.named` to key its
+    jit-cache digest by name rather than by identity.
+    """
+
+    fn: Callable[..., Any]
+    args: tuple[RateOps[Step], ...]
+
+    def __init__(self, fn: Callable[..., Any], *args: RateOps[Step] | Number) -> None:
+        if not callable(fn):
+            raise TypeError(
+                f"custom_kind needs a function as its first argument, got {type(fn).__name__}."
+            )
+        object.__setattr__(self, "fn", fn)
+        object.__setattr__(self, "args", tuple(as_rate(arg) for arg in args))
+
+
+type FOIKindArg = FOIKind | str | custom_kind
 type InfectiousnessMap = Mapping[Trait | str, object]
 type InfectiousnessArg = InfectiousnessMap | Sequence[tuple[Selector, object]] | None
 type InfectiousnessNormalizeArg = InfectiousnessNormalize | str | None
-type CompartmentWeights = tuple[tuple[Selector, RateOps], ...]
+type CompartmentWeights = tuple[tuple[Selector, RateOps[Any]], ...]
 
 
 def coerce_compartment_weights(
@@ -103,8 +128,8 @@ def _pairs_from_trait_map(
     *,
     group_by: Property,
     what: str,
-) -> list[tuple[Selector, RateOps]]:
-    pairs: list[tuple[Selector, RateOps]] = []
+) -> list[tuple[Selector, RateOps[Any]]]:
+    pairs: list[tuple[Selector, RateOps[Any]]] = []
     for key, value in weights.items():
         if isinstance(key, str):
             selector: Selector = group_by[key]
@@ -129,7 +154,7 @@ def _pairs_from_sequence(
     weights: Sequence[tuple[Selector, object]],
     *,
     what: str,
-) -> list[tuple[Selector, RateOps]]:
+) -> list[tuple[Selector, RateOps[Any]]]:
     if (
         isinstance(weights, tuple)
         and len(weights) == 2
@@ -140,7 +165,7 @@ def _pairs_from_sequence(
             f"{what} sequence must be (selector, weight) pairs; "
             "wrap a single pair in a list or a one-element tuple."
         )
-    pairs: list[tuple[Selector, RateOps]] = []
+    pairs: list[tuple[Selector, RateOps[Any]]] = []
     for item in weights:
         if not isinstance(item, tuple) or len(item) != 2:
             raise TypeError(
@@ -160,7 +185,7 @@ def apply_compartment_weights(
     data: Any,
     pmap: PropertyMap,
     pairs: CompartmentWeights | None,
-    eval_child: Callable[[RateOps], Any],
+    eval_child: Callable[[RateOps[Any]], Any],
     *,
     what: str,
 ) -> Any:
@@ -232,7 +257,7 @@ def scale_infectious_pool(
 
 
 @dataclass(frozen=True, slots=True)
-class ForceOfInfection(RateOps):
+class ForceOfInfection(RateOps[Step]):
     """Force of infection, usable directly as a flow rate.
 
     With ``group_by=None`` (the default) the whole population is one group:
@@ -251,12 +276,11 @@ class ForceOfInfection(RateOps):
     ``infectious / denominator ** exponent`` (requires ``exponent``). Frequency
     is bit-identical to generalised with ``exponent=1``; density to
     ``exponent=0``. A callable ``kind(infectious, denominator) -> GroupedRate``
-    is the custom path — it receives no parameters, and with ``group_by=None``
-    both arguments have ``properties=()``; parameterised shapes use
-    :attr:`FOIKind.GENERALISED` or rate-tree arithmetic on ``Reduce``.
-
-    Legacy: passing a plain function as ``kind`` is removed in roadmap step 42, replaced by
-    ``custom_kind(fn, Param(...))``. Not used in the documentation.
+    is the custom path: ``kind=custom_kind(fn, *args)`` calls
+    ``fn(infectious, denominator, *values)``, where each value is an entry of ``args``
+    evaluated at the flow's stage (``custom_kind(fn, Param("k"))`` passes ``k``). With
+    ``group_by=None`` both ``GroupedRate`` arguments have ``properties=()``. A bare
+    callable is rejected: wrap it in ``custom_kind``.
 
     ``where`` polarity on the infectious selector is KEEP (via :class:`Reduce`).
 
@@ -274,12 +298,12 @@ class ForceOfInfection(RateOps):
     infectious: Selector
     group_by: Property | None = None
     mixing: MixingMatrix | None = None
-    kind: FOIKind | Callable[..., Any] = FOIKind.FREQUENCY
-    contact_rate: RateOps = None  # type: ignore[assignment]
+    kind: FOIKind | custom_kind = FOIKind.FREQUENCY
+    contact_rate: RateOps[Step] = None  # type: ignore[assignment]
     denominator: Selector | None = None
     infectiousness: CompartmentWeights | None = None
     normalize_infectiousness: InfectiousnessNormalize | None = None
-    exponent: RateOps | None = None
+    exponent: RateOps[Step] | None = None
 
     def __init__(
         self,
@@ -289,14 +313,20 @@ class ForceOfInfection(RateOps):
         group_by: Property | None = None,
         mixing: MixingMatrix | None = None,
         kind: FOIKindArg = FOIKind.FREQUENCY,
-        contact_rate: object = 1.0,
+        contact_rate: RateOps[Step] | Number = 1.0,
         denominator: Selector | None = None,
         infectiousness: InfectiousnessArg = None,
         normalize_infectiousness: InfectiousnessNormalizeArg = None,
-        exponent: object | None = None,
+        exponent: RateOps[Step] | Number | None = None,
     ) -> None:
-        if callable(kind):
-            resolved_kind: FOIKind | Callable[..., Any] = kind
+        resolved_kind: FOIKind | custom_kind
+        if isinstance(kind, custom_kind):
+            resolved_kind = kind
+        elif callable(kind):
+            raise TypeError(
+                "ForceOfInfection kind is a bare callable: wrap the function: "
+                "kind=custom_kind(fn)."
+            )
         else:
             resolved_kind = coerce_strenum(FOIKind, kind, what="ForceOfInfection kind")
         if resolved_kind is FOIKind.GENERALISED:
@@ -348,11 +378,13 @@ class ForceOfInfection(RateOps):
         """Always ``step``: the value reads ``y``, so the FOI itself is never hoisted whole."""
         return "step"
 
-    def __rate_children__(self) -> tuple[RateOps, ...]:
+    def __rate_children__(self) -> tuple[RateOps[Any], ...]:
         """Contact rate, exponent, infectiousness weights and mixing matrix, as rate expressions."""
-        children: list[RateOps] = [self.contact_rate]
+        children: list[RateOps[Any]] = [self.contact_rate]
         if self.exponent is not None:
             children.append(self.exponent)
+        if isinstance(self.kind, custom_kind):
+            children.extend(self.kind.args)
         if self.infectiousness is not None:
             for _selector, value in self.infectiousness:
                 children.append(value)
@@ -370,7 +402,8 @@ class ForceOfInfection(RateOps):
         if isinstance(self.kind, FOIKind):
             body += repr(self.kind.value).encode()
         else:
-            body += _callable_key(self.kind).encode()
+            body += b"custom" + _callable_key(self.kind.fn).encode()
+            body += b"".join(_rate_bytes(arg) for arg in self.kind.args)
         body += repr(
             None if self.normalize_infectiousness is None else self.normalize_infectiousness.value
         ).encode()
@@ -422,7 +455,7 @@ class ForceOfInfection(RateOps):
 def _eval_force_of_infection(
     expr: ForceOfInfection,
     *,
-    eval_child: Callable[[RateOps], Any],
+    eval_child: Callable[[RateOps[Any]], Any],
     derived: Any,
     pmap: Any,
     t: Any,
@@ -471,8 +504,8 @@ def _eval_force_of_infection(
         )
 
     kind = expr.kind
-    if callable(kind):
-        shedding = kind(i_grp, n_grp)
+    if isinstance(kind, custom_kind):
+        shedding = kind.fn(i_grp, n_grp, *[eval_child(arg) for arg in kind.args])
         if not isinstance(shedding, GroupedRate):
             raise TypeError(
                 f"ForceOfInfection kind callable must return GroupedRate, "

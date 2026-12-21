@@ -86,3 +86,11 @@ note into `plans/<slug>.plan.md` when it becomes scheduled work.
   pilots keep `chain_method="vectorized"`?
 - [`parallel-chains-diffrax-grad.md`](parallel-chains-diffrax-grad.md) — `chain_method="parallel"`
   fails with gradients through adaptive diffrax on JAX >= 0.11, so `"auto"` stays vectorized (`CX45`).
+- [`output-expr-comparisons.md`](output-expr-comparisons.md) — no `<`, `==` or `np.where` on
+  output expressions; wait for the smooth-interpolators design (step 53).
+- [`output-expr-array-functions.md`](output-expr-array-functions.md) — `np.sum` and `np.cumsum`
+  of an output expression raise `TypeError`; use the post-ops (step 53).
+- [`saved-expr-multi-property.md`](saved-expr-multi-property.md) — a saved expression grouped by
+  two properties, or per compartment or per edge, is refused (step 53).
+- [`posterior-runs-non-series-outputs.md`](posterior-runs-non-series-outputs.md) —
+  **resolved**: `posterior_runs` keeps time-free and array outputs in `PosteriorRuns.arrays` (step 54).

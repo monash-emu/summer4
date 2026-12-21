@@ -24,11 +24,16 @@ from summer4 import (
     SaveRequest,
     Target,
     TargetSet,
+    Time,
     TimeAxis,
     TransitionFlow,
+    defer,
+    maximum,
     tanh,
 )
-from summer4.results.outputset import OutputExpr
+from summer4.flows.rates import BinOp, Const, FieldRef, Interp, Params, as_rate, field_refs
+from summer4.results.expr import OutputRef, PostOp, Saved
+from summer4.results.plan import SavedExpr
 
 
 def _axis(times: np.ndarray) -> TimeAxis:
@@ -132,9 +137,9 @@ def test_assignment_rejects_a_bare_number() -> None:
 
 def test_chain_on_a_spec_is_an_expression() -> None:
     expr = Compartments().sum_by()
-    assert isinstance(expr, OutputExpr)
-    assert expr.kind == "call"
+    assert isinstance(expr, PostOp)
     assert expr.method == "sum_by"
+    assert expr.arg == Saved(Compartments())
 
 
 def _aged_model() -> tuple[Property, Property, Any, PropertyData]:
@@ -218,3 +223,161 @@ def test_wide_frame_rejects_mixed_times() -> None:
     long = named.to_frame(shape="long", backend="pandas")
     assert set(long["output"]) == {"pop", "early"}
     assert len(long) == 4 + 2
+
+
+# --- one node set (step 38) ------------------------------------------------------------
+
+
+def test_param_path_escape_for_a_post_op_name() -> None:
+    assert Param("x")["at"] == FieldRef(("x", "at"))
+    assert Param("x").y.z == FieldRef(("x", "y", "z"))
+    assert callable(Param("x").at)  # the post-op method, not a path
+    with pytest.raises(TypeError, match="str field name"):
+        Param("x")[0]
+
+
+def test_a_rate_expression_cannot_be_iterated() -> None:
+    with pytest.raises(TypeError, match="cannot be iterated"):
+        list(Param("a"))
+    with pytest.raises(TypeError, match="cannot be iterated"):
+        iter(Time())
+
+
+def test_a_post_op_on_a_run_stage_expression_names_the_constant() -> None:
+    with pytest.raises(TypeError, match=r"at\(\) applies to an output.*run stage.*constant"):
+        Param("a").at(1.0)
+    assert Time().rolling(7).method == "rolling"  # a step-stage receiver is allowed
+
+
+def test_a_flow_rate_that_reads_an_output_fails_at_compile() -> None:
+    outputs = OutputSet()
+    state = Property("state", ("S", "I"))
+    model = FlowModel(PropertyMap.from_property(state))
+    with pytest.raises(ValueError, match="cannot read a post-solve output"):
+        model.add_flow(TransitionFlow("f", state["S"], state["I"], Param("b") * outputs.ref("inc")))
+        model.compile()
+
+
+def _pop_set() -> tuple[OutputSet, Result]:
+    outputs = OutputSet()
+    outputs["pop"] = Compartments()
+    return outputs, _scalar_result("pop", np.arange(1.0, 5.0))
+
+
+def test_a_post_reference_combines_with_arrays_and_numbers() -> None:
+    outputs, result = _pop_set()
+    outputs["jax"] = outputs.ref("pop") * jnp.ones(4)
+    outputs["maxed"] = maximum(outputs.ref("pop"), np.full(4, 2.5))
+    outputs["np_max"] = np.maximum(outputs.ref("pop"), jnp.full(4, 2.5))
+    outputs["pow"] = outputs.ref("pop") ** 2
+    outputs["ints"] = outputs.ref("pop") + np.arange(4)
+    named = outputs.evaluate(result, None)  # no parameters needed for any of these
+    pop = np.arange(1.0, 5.0)
+    np.testing.assert_allclose(np.asarray(named["jax"].values), pop)
+    np.testing.assert_allclose(np.asarray(named["maxed"].values), np.maximum(pop, 2.5))
+    np.testing.assert_allclose(np.asarray(named["np_max"].values), np.maximum(pop, 2.5))
+    np.testing.assert_allclose(np.asarray(named["pow"].values), pop**2)
+    np.testing.assert_allclose(np.asarray(named["ints"].values), pop + np.arange(4))
+    outputs["scalar"] = maximum(outputs.ref("pop"), 2.5)
+    named = outputs.evaluate(result, None, names=["scalar"])
+    np.testing.assert_allclose(np.asarray(named["scalar"].values), np.maximum(pop, 2.5))
+
+
+def test_a_deferred_function_receives_ints_and_bools_as_written() -> None:
+    outputs, result = _pop_set()
+    seen: dict[str, Any] = {}
+
+    def record(series: Output, n: Any, flag: Any) -> Any:
+        seen.update(n=n, flag=flag)
+        return series
+
+    outputs["x"] = defer(record)(outputs.ref("pop"), 3, True)
+    outputs.evaluate(result, None, names=["x"])
+    assert type(seen["n"]) is int and type(seen["flag"]) is bool
+
+
+def test_a_node_assigned_under_two_names_is_evaluated_once() -> None:
+    outputs, result = _pop_set()
+    calls: list[int] = []
+
+    def counted(series: Output) -> Any:
+        calls.append(1)
+        return series
+
+    shared = defer(counted)(outputs.ref("pop"))
+    outputs["a"] = shared
+    outputs["b"] = shared
+    outputs["c"] = shared + shared
+    assert outputs["a"] is outputs["b"]
+    outputs.evaluate(result, None, names=["a", "b", "c"])
+    assert len(calls) == 1
+
+
+def test_lifting_keeps_a_shared_step_subtree_one_object() -> None:
+    outputs = OutputSet()
+    outputs["pop"] = Compartments()
+    step = Param("b") * Time()
+    outputs["x"] = outputs.ref("pop") * step
+    outputs["y"] = outputs.ref("pop") + step
+    x, y = outputs["x"], outputs["y"]
+    assert isinstance(x, BinOp) and isinstance(y, BinOp)
+    assert isinstance(x.right, Saved) and x.right is y.right
+    assert isinstance(x.right.quantity, SavedExpr)
+    assert len(outputs.plan().requests) == 2  # pop, and one save of the step expression
+
+
+def test_a_step_subtree_under_an_unsupported_post_node_is_refused() -> None:
+    outputs = OutputSet()
+    outputs["pop"] = Compartments()
+    bad = Interp("linear", (Const(0.0), Const(1.0)), (Const(0.0), Const(1.0)), outputs.ref("pop"))
+    assert outputs.set("fine", bad) is bad  # nothing to save beneath it: stored as is
+    worse = Interp("linear", (Const(0.0), Const(1.0)), (Time(), Const(1.0)), outputs.ref("pop"))
+    with pytest.raises(TypeError, match="Interp"):
+        outputs["worse"] = worse
+
+
+def test_a_parameter_only_output_is_an_array_and_differentiates() -> None:
+    outputs, result = _pop_set()
+    outputs["r0"] = Param("b") / Param("g")
+    named = outputs.evaluate(result, {"b": 0.3, "g": 0.1})
+    assert float(named.arrays["r0"]) == pytest.approx(3.0)
+    assert float(named["r0"]) == pytest.approx(3.0)
+
+    def r0(b: Any) -> Any:
+        return outputs.evaluate(result, {"b": b, "g": 0.1}, names=["r0"]).arrays["r0"]
+
+    assert float(jax.grad(r0)(0.3)) == pytest.approx(10.0)
+
+
+def test_ref_names_are_validated() -> None:
+    with pytest.raises(ValueError, match="non-empty string"):
+        OutputSet().ref("")
+    assert OutputSet().ref("a") == OutputRef("a")
+
+
+def test_a_rate_expression_accepts_a_save_spec() -> None:
+    node = Param("b") * FlowMass("inf")
+    assert isinstance(node, BinOp) and node.right == Saved(FlowMass("inf"))
+    assert as_rate(Compartments()) == Saved(Compartments())
+    outputs = OutputSet()
+    outputs["x"] = node
+    assert list(outputs.plan().requests) == ["x"]
+
+
+def test_field_refs_reads_a_post_stage_defer() -> None:
+    from typing import NamedTuple
+
+    class Pair(NamedTuple):
+        scaled: Any
+        raw: Any
+
+    def split(params: Any, series: Any) -> Pair:
+        return Pair(params["k"] * series, series)
+
+    outputs, result = _pop_set()
+    refs = field_refs(defer(split)(Params(), outputs.ref("pop").array()), Pair)
+    outputs["scaled"] = refs.scaled
+    outputs["raw"] = refs.raw
+    named = outputs.evaluate(result, {"k": 2.0}, names=["scaled", "raw"])
+    np.testing.assert_allclose(np.asarray(named["scaled"]), 2.0 * np.arange(1.0, 5.0))
+    np.testing.assert_allclose(np.asarray(named["raw"]), np.arange(1.0, 5.0))

@@ -10,6 +10,7 @@ from typing import Any, cast
 import numpy as np
 from numpy.typing import NDArray
 
+from summer4.flows._stage_markers import Run
 from summer4.flows.actualize import (
     EntryEdges,
     ExitEdges,
@@ -33,6 +34,7 @@ from summer4.flows.rates import (
     Interp,
     Item,
     Lookup,
+    Multiply,
     Overwrite,
     Params,
     RateOps,
@@ -47,7 +49,14 @@ from summer4.flows.rates import (
     _lookup_path,
     _rate_bytes,
 )
-from summer4.flows.stages import HoistTable, Prepared, PrepareFn, box_float_leaves
+from summer4.flows.stages import (
+    HoistTable,
+    Prepared,
+    PrepareFn,
+    box_float_leaves,
+    contains_post,
+    rate_stage,
+)
 from summer4.flows.types import FlowLike
 from summer4.properties import Property
 from summer4.propertymap import PropertyMap
@@ -282,7 +291,7 @@ def _eval_interp(
 
 
 def _eval_rate(
-    expr: RateOps,
+    expr: RateOps[Any],
     *,
     derived: Any,
     flow_values: Mapping[str, Any],
@@ -331,7 +340,7 @@ def _eval_rate(
 
 
 def _eval_rate_node(
-    expr: RateOps,
+    expr: RateOps[Any],
     *,
     derived: Any,
     flow_values: Mapping[str, Any],
@@ -349,7 +358,7 @@ def _eval_rate_node(
     from summer4.flows.rates import _RATE_EVALUATORS, ArrayConst, Capture
     from summer4.jax.propertydata import PropertyData
 
-    def child(node: RateOps) -> Any:
+    def child(node: RateOps[Any]) -> Any:
         return _eval_rate(
             node,
             derived=derived,
@@ -375,9 +384,15 @@ def _eval_rate_node(
             return y_arr
         case Item(arg=arg, key=key):
             value = child(arg)
-            if isinstance(key, str) and not isinstance(value, Mapping):
-                return getattr(value, key)
-            return value[key]
+            try:
+                if isinstance(key, str) and not isinstance(value, Mapping):
+                    return getattr(value, key)
+                return value[key]
+            except (AttributeError, KeyError, IndexError, TypeError):
+                raise TypeError(
+                    f"Cannot take field {key!r} of a {type(value).__name__}: only a "
+                    "deferred function's tuple, NamedTuple or mapping result has fields."
+                ) from None
         case FieldRef(path=path):
             return _lookup_path(derived, path)
         case ArrayConst(value=value):
@@ -479,7 +494,28 @@ def _eval_rate_node(
             raise TypeError(f"Unsupported rate expression {type(expr).__name__}.")
 
 
-def eval_closed(expr: RateOps, derived: object) -> Any:
+def _reject_post_roots(flow: FlowEdges) -> None:
+    """Raise if a rate, adjustment value or split proportion of ``flow`` is post-stage.
+
+    Post-solve outputs exist only after the solve, so no flow can read one.
+    """
+    roots: list[RateOps[Any]] = [flow.rate]
+    for adj in flow.adjust:
+        if isinstance(adj, (Multiply, Overwrite)):
+            roots.append(adj.value)
+        elif isinstance(adj, Transform):
+            roots.extend(adj.args)
+    roots.extend(split_roots(flow))
+    for root in roots:
+        if contains_post(root):
+            raise ValueError(
+                f"Flow {flow.name}: a rate cannot read a post-solve output. "
+                "Outputs exist only after the solve; "
+                "assign this expression to an OutputSet instead."
+            )
+
+
+def eval_closed(expr: RateOps[Run], derived: object) -> Any:
     """Evaluate a parameter-only rate expression against ``derived``.
 
     ``tanh(Param("s"))`` can multiply a flow and, once evaluated, a saved
@@ -489,11 +525,16 @@ def eval_closed(expr: RateOps, derived: object) -> Any:
     ``ValueError`` — it has to run inside the vector field, where those inputs
     exist. ``Output`` arithmetic then takes the array this returns.
     """
-    from summer4.flows.stages import rate_stage
-
     if not isinstance(expr, RateOps):
         raise TypeError(f"eval_closed expects a rate expression, got {type(expr).__name__}.")
-    if rate_stage(expr) != "run":
+    stage = rate_stage(expr)
+    if stage == "post" or contains_post(expr):
+        raise ValueError(
+            "eval_closed only evaluates parameter-only expressions "
+            "(constants and parameters, including exp, log, tanh and pow of them). "
+            "This expression depends on a post-solve output, which exists only after the solve."
+        )
+    if stage != "run":
         raise ValueError(
             "eval_closed only evaluates parameter-only expressions "
             "(constants and parameters, including exp, log, tanh and pow of them). "
@@ -624,7 +665,7 @@ def _align_rate(
 
 
 def _eval_aligned(
-    expr: RateOps,
+    expr: RateOps[Any],
     *,
     flow: FlowEdges,
     derived: Any,
@@ -728,7 +769,7 @@ def _apply_adjustments(
 def _dynamic_split_weight(
     static: Any,
     dyn: DynamicSplit,
-    eval_value: Callable[[RateOps], Any],
+    eval_value: Callable[[RateOps[Any]], Any],
     *,
     batch_shape: tuple[int, ...],
     name: str,
@@ -795,7 +836,7 @@ def _fuse_scatter_add(
     return _scatter_add(target, all_idx, all_vals)
 
 
-def _infer_over(expr: RateOps, pmap: PropertyMap) -> Property | None:
+def _infer_over(expr: RateOps[Any], pmap: PropertyMap) -> Property | None:
     """The property ``expr``'s value is grouped by, read from the expression; else ``None``.
 
     Grouped nodes are ``TableInterp`` (``over``), ``Reduce(group_by=)``,
@@ -834,7 +875,7 @@ def _infer_over(expr: RateOps, pmap: PropertyMap) -> Property | None:
             return None
 
 
-def _collect_capture_meta(expr: RateOps, pmap: PropertyMap) -> dict[str, tuple[Property, ...]]:
+def _collect_capture_meta(expr: RateOps[Any], pmap: PropertyMap) -> dict[str, tuple[Property, ...]]:
     """Walk a rate tree for captures: ``Capture`` nodes and nodes exposing ``__capture_meta__``.
 
     A plain ``Capture(name, inner)`` records the grouping inferred from
@@ -924,7 +965,7 @@ class SaveContext:
     derived: Any
     flows: Mapping[str, Any]
     captures: Mapping[str, GroupedRate] = field(default_factory=dict)
-    evaluate: Callable[[RateOps], Any] | None = None
+    evaluate: Callable[[RateOps[Any]], Any] | None = None
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -1206,7 +1247,7 @@ class CompiledModel:
             y_out = y_boxed
             dy_out = dy
 
-        def evaluate(expr: RateOps) -> Any:
+        def evaluate(expr: RateOps[Any]) -> Any:
             return _eval_rate(
                 expr,
                 derived=derived,
@@ -1672,6 +1713,8 @@ class FlowModel:
         actualized = topo_sort(
             [actualize(flow, self.pmap, strict_pairing=strict_pairing) for flow in self.flows]
         )
+        for flow in actualized:
+            _reject_post_roots(flow)
         flows = {flow.name: flow for flow in actualized}
         if fuse_reductions:
             from summer4.flows.fuse_reduce import fuse_flows

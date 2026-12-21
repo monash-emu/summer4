@@ -8,6 +8,9 @@ from typing import Any, Literal, cast
 
 from jax.tree_util import register_pytree_node_class
 
+from summer4.flows._stage_markers import Post as Post  # re-exported
+from summer4.flows._stage_markers import Run as Run
+from summer4.flows._stage_markers import Step as Step
 from summer4.flows.actualize import FlowEdges, split_roots
 from summer4.flows.rates import (
     ArrayConst,
@@ -34,7 +37,19 @@ from summer4.flows.rates import (
 )
 
 PrepareFn = Callable[[Any], Any]
-Stage = Literal["run", "step"]
+Stage = Literal["run", "step", "post"]
+
+# Stages form an ordered lattice: run < step < post.
+_STAGE_ORDER: dict[Stage, int] = {"run": 0, "step": 1, "post": 2}
+
+
+def join_stages(*stages: Stage) -> Stage:
+    """Return the largest of ``stages`` in the order ``run < step < post``; ``"run"`` if none."""
+    result: Stage = "run"
+    for stage in stages:
+        if _STAGE_ORDER[stage] > _STAGE_ORDER[result]:
+            result = stage
+    return result
 
 
 def box_float_leaves(params: Any) -> Any:
@@ -82,7 +97,7 @@ class Prepared:
 class HoistEntry:
     """One slotted run-stage rate node (or Interp knot stack part)."""
 
-    node: RateOps
+    node: RateOps[Any]
     part: Literal["value", "breakpoints", "values"]
 
 
@@ -94,43 +109,66 @@ class HoistTable:
     slot: Mapping[tuple[int, str], int]
 
 
-def rate_stage(expr: RateOps) -> Stage:
+def rate_stage(expr: RateOps[Any]) -> Stage:
     """Classify a rate expression as run-stage (parameters only) or step-stage."""
     if isinstance(expr, (Const, ArrayConst, FieldRef, Params)):
         return "run"
     if isinstance(expr, (Time, FlowRef, Reduce, Capture, StateArray)):
         return "step"
     if isinstance(expr, (BinOp, UnaryOp, Interp, GaussianPulse, TableInterp, Lookup, Item)):
-        # A TableInterp's knot arrays are constants, so its stage is its argument's.
-        if any(rate_stage(c) == "step" for c in rate_children(expr)):
-            return "step"
-        return "run"
+        # The largest stage of its children. A TableInterp's knot arrays are
+        # constants, so its stage is its argument's.
+        return join_stages(*(rate_stage(c) for c in rate_children(expr)))
     stage_fn = getattr(expr, "__rate_stage__", None)
     if callable(stage_fn):
         result = stage_fn()
-        if result not in ("run", "step"):
-            raise TypeError(f"__rate_stage__ must return 'run' or 'step', got {result!r}.")
+        if result not in _STAGE_ORDER:
+            raise TypeError(f"__rate_stage__ must return 'run', 'step' or 'post', got {result!r}.")
         return result  # type: ignore[no-any-return]
     return "step"
 
 
-def _is_leaf(expr: RateOps) -> bool:
+def contains_post(expr: RateOps[Any]) -> bool:
+    """True when any node in ``expr``'s tree is post-stage, including under fixed-stage nodes.
+
+    :func:`rate_stage` trusts a node's own ``__rate_stage__`` hook, so a node that
+    reports ``"step"`` or ``"run"`` whatever its children are (``ForceOfInfection``,
+    ``ReduceWeights``) hides a post-solve node below it. This walks every
+    :func:`rate_children` edge once (by identity) and checks each node's hook.
+    """
+    seen: set[int] = set()
+    keep_alive: list[RateOps[Any]] = []
+    pending: list[RateOps[Any]] = [expr]
+    while pending:
+        node = pending.pop()
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
+        keep_alive.append(node)
+        hook = getattr(node, "__rate_stage__", None)
+        if callable(hook) and hook() == "post":
+            return True
+        pending.extend(rate_children(node))
+    return False
+
+
+def _is_leaf(expr: RateOps[Any]) -> bool:
     return isinstance(expr, (Const, ArrayConst, FieldRef, Params))
 
 
-def build_hoist_table(roots: Sequence[RateOps]) -> HoistTable:
+def build_hoist_table(roots: Sequence[RateOps[Any]]) -> HoistTable:
     """Walk rate roots and slot run-stage non-leaf subtrees (and Interp knot stacks)."""
     entries: list[HoistEntry] = []
     slot: dict[tuple[int, str], int] = {}
 
-    def add(node: RateOps, part: Literal["value", "breakpoints", "values"]) -> None:
+    def add(node: RateOps[Any], part: Literal["value", "breakpoints", "values"]) -> None:
         key = (id(node), part)
         if key in slot:
             return
         slot[key] = len(entries)
         entries.append(HoistEntry(node=node, part=part))
 
-    def walk(node: RateOps) -> None:
+    def walk(node: RateOps[Any]) -> None:
         # A table evaluates to a GroupedRate. Hoisting that object would put a
         # non-array in ``Prepared.hoisted``. Walk the argument instead so a
         # parameter-only piece inside it still hoists.
@@ -173,9 +211,9 @@ def build_hoist_table(roots: Sequence[RateOps]) -> HoistTable:
     return HoistTable(entries=tuple(entries), slot=slot)
 
 
-def roots_of(flows: Mapping[str, FlowEdges], order: tuple[str, ...]) -> list[RateOps]:
+def roots_of(flows: Mapping[str, FlowEdges], order: tuple[str, ...]) -> list[RateOps[Any]]:
     """Collect rate roots from every flow's rate, adjustments and split proportions, in order."""
-    roots: list[RateOps] = []
+    roots: list[RateOps[Any]] = []
     for name in order:
         flow = flows[name]
         roots.append(flow.rate)

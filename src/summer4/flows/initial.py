@@ -10,9 +10,10 @@ from typing import Any, Final
 import numpy as np
 from numpy.typing import NDArray
 
+from summer4.flows._stage_markers import Run
 from summer4.flows.join import selector_properties
-from summer4.flows.rates import Const, RateOps, _rate_bytes, as_rate
-from summer4.flows.stages import rate_stage
+from summer4.flows.rates import Const, Number, RateOps, _rate_bytes, as_rate
+from summer4.flows.stages import contains_post, rate_stage
 from summer4.jax.propertydata import PropertyData
 from summer4.properties import Property
 from summer4.propertymap import PropertyMap
@@ -30,8 +31,8 @@ class _Remainder:
 
 REMAINDER: Final = _Remainder()
 
-BaseValue = float | RateOps
-WeightSpec = Mapping[str, float | RateOps | _Remainder] | RateOps
+type BaseValue = Number | RateOps[Run]
+type WeightSpec = Mapping[str, Number | RateOps[Run] | _Remainder] | RateOps[Run]
 
 
 @dataclass(frozen=True, slots=True)
@@ -294,9 +295,10 @@ def _validate_base_value(value: BaseValue) -> BaseValue:
     if isinstance(value, (int, float, np.integer, np.floating)):
         return float(value)
     if isinstance(value, RateOps):
-        if rate_stage(value) != "run":
+        stage = "post" if contains_post(value) else rate_stage(value)
+        if stage != "run":
             raise ValueError(
-                f"Base value rate expression must be run-stage, got step-stage {value!r}."
+                f"Base value rate expression must be run-stage, got {stage}-stage {value!r}."
             )
         return value
     if callable(value):
@@ -336,9 +338,11 @@ def _validate_weights(split: Split, prop: Property) -> tuple[tuple[str, ...] | N
                 concrete.append(concrete_f)
                 continue
             if isinstance(w, RateOps):
-                if rate_stage(w) != "run":
+                stage = "post" if contains_post(w) else rate_stage(w)
+                if stage != "run":
                     raise ValueError(
-                        f"Split on {prop.name!r}: weight for {trait!r} must be run-stage."
+                        f"Split on {prop.name!r}: weight for {trait!r} must be run-stage, "
+                        f"got {stage}-stage."
                     )
                 has_dynamic = True
                 continue
@@ -355,7 +359,7 @@ def _validate_weights(split: Split, prop: Property) -> tuple[tuple[str, ...] | N
                 )
         if not has_dynamic and n_rem == 1 and float(sum(concrete)) > 1.0 + 1e-9:
             raise ValueError(f"Split on {prop.name!r}: non-REMAINDER weights sum to more than 1.")
-        coerced: dict[str, float | RateOps | _Remainder] = {}
+        coerced: dict[str, float | RateOps[Run] | _Remainder] = {}
         for trait, w in weights.items():
             if isinstance(w, _Remainder):
                 coerced[trait] = REMAINDER
@@ -365,8 +369,11 @@ def _validate_weights(split: Split, prop: Property) -> tuple[tuple[str, ...] | N
                 coerced[trait] = float(w)
         return keys, coerced
     if isinstance(weights, RateOps):
-        if rate_stage(weights) != "run":
-            raise ValueError(f"Split on {prop.name!r}: weights RateOps must be run-stage.")
+        stage = "post" if contains_post(weights) else rate_stage(weights)
+        if stage != "run":
+            raise ValueError(
+                f"Split on {prop.name!r}: weights RateOps must be run-stage, got {stage}-stage."
+            )
         return None, weights
     if callable(weights):
         raise TypeError(_CALLABLE_MSG.format(where="Split.weights"))

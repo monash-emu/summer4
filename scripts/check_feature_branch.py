@@ -49,6 +49,40 @@ def _under(prefix: str, files: list[str]) -> list[str]:
     return [path for path in files if path == prefix or path.startswith(prefix + "/")]
 
 
+def _is_integration_base(base: str) -> bool:
+    """True when ``base`` (optionally ``origin/``-prefixed) is an ``integrate/`` branch."""
+    return base.removeprefix("origin/").startswith("integrate/")
+
+
+def check_changed_files(files: list[str], base: str) -> tuple[list[str], list[str]]:
+    """Decide what a feature branch's changed files still lack, versus ``base``.
+
+    ``files`` must already include a ``src/summer4`` Python change. Returns
+    ``(errors, notes)``: ``errors`` names each missing tests, notebook or plan
+    requirement; ``notes`` records a requirement that was waived.
+    """
+    errors: list[str] = []
+    notes: list[str] = []
+    if not _under("tests", files):
+        errors.append("src/summer4 changed but tests/ did not. Add tests for the new behaviour.")
+    if _is_integration_base(base):
+        notes.append(
+            f"notebook not required: {base} is an integration branch; "
+            "its PR into main carries the notebook"
+        )
+    elif not _under("examples/notebooks", files):
+        errors.append(
+            "src/summer4 changed but examples/notebooks/ did not. "
+            "Add or update a runnable example notebook."
+        )
+    if not _under("plans", files) and not _under(".cursor/plans", files):
+        errors.append(
+            "src/summer4 changed but no plan was added under plans/ "
+            "(or .cursor/plans/). Copy the accepted plan onto the branch."
+        )
+    return errors, notes
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -73,19 +107,9 @@ def main() -> int:
         print("No src/summer4 Python changes; feature acceptance bar not required.")
         return 0
 
-    errors: list[str] = []
-    if not _under("tests", files):
-        errors.append("src/summer4 changed but tests/ did not. Add tests for the new behaviour.")
-    if not _under("examples/notebooks", files):
-        errors.append(
-            "src/summer4 changed but examples/notebooks/ did not. "
-            "Add or update a runnable example notebook."
-        )
-    if not _under("plans", files) and not _under(".cursor/plans", files):
-        errors.append(
-            "src/summer4 changed but no plan was added under plans/ "
-            "(or .cursor/plans/). Copy the accepted plan onto the branch."
-        )
+    errors, notes = check_changed_files(files, args.base)
+    for note in notes:
+        print(note)
 
     if errors:
         print(f"Feature-branch check failed on {branch} (versus {args.base}):", file=sys.stderr)

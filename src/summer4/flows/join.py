@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import cast
+from typing import Any, cast
 
 import numpy as np
 from numpy.typing import NDArray
 
+from summer4.flows._stage_markers import Step
 from summer4.flows.edges import EdgeMap, EdgeRoles
-from summer4.flows.rates import Const, RateOps, _rate_bytes, as_rate
+from summer4.flows.rates import Const, Number, RateOps, _rate_bytes, as_rate
 from summer4.properties import Property, Trait
 from summer4.propertymap import PropertyMap
 from summer4.selectors import (
@@ -30,8 +31,8 @@ from summer4.selectors import (
 _NA: int = -1
 _SPLIT_TOL: float = 1e-9
 
-type SplitValue = float | RateOps
-type SplitSpec = Mapping[Property | str, Mapping[str, object]]
+type SplitValue = float | RateOps[Any]
+type SplitSpec = Mapping[Property | str, Mapping[str, Number | RateOps[Step]]]
 type NormalizedSplit = dict[str, dict[str, SplitValue]]
 
 
@@ -54,7 +55,7 @@ class DynamicSplit:
 
     names: tuple[str, ...]
     traits: tuple[tuple[str, ...], ...]
-    values: tuple[tuple[RateOps, ...], ...]
+    values: tuple[tuple[RateOps[Any], ...], ...]
     codes: NDArray[np.int32]
     group: NDArray[np.int32]
     n_groups: int
@@ -69,7 +70,7 @@ class DynamicSplit:
         singleton.flags.writeable = False
         object.__setattr__(self, "singleton", singleton)
 
-    def roots(self) -> tuple[RateOps, ...]:
+    def roots(self) -> tuple[RateOps[Any], ...]:
         """Every proportion expression, in property then trait order."""
         return tuple(value for values in self.values for value in values)
 
@@ -87,6 +88,13 @@ class DynamicSplit:
         return b"\x00".join(parts)
 
 
+def _number(value: SplitValue) -> float:
+    """A split proportion known to be a plain number."""
+    if isinstance(value, RateOps):
+        raise TypeError("A rate-valued split proportion has no static number.")
+    return float(value)
+
+
 def _is_dynamic(proportions: Mapping[str, SplitValue]) -> bool:
     return any(isinstance(value, RateOps) for value in proportions.values())
 
@@ -94,7 +102,7 @@ def _is_dynamic(proportions: Mapping[str, SplitValue]) -> bool:
 def _static_split(split: NormalizedSplit) -> dict[str, dict[str, float]]:
     """The properties whose proportions are all plain numbers."""
     return {
-        name: {trait: float(cast(float, value)) for trait, value in proportions.items()}
+        name: {trait: _number(value) for trait, value in proportions.items()}
         for name, proportions in split.items()
         if not _is_dynamic(proportions)
     }
@@ -112,7 +120,7 @@ def _build_dynamic_split(
         return None
     names: list[str] = []
     traits: list[tuple[str, ...]] = []
-    values: list[tuple[RateOps, ...]] = []
+    values: list[tuple[RateOps[Any], ...]] = []
     codes = np.full((len(dynamic), int(dest_idx.size)), -1, dtype=np.int32)
     for row, (name, proportions) in enumerate(dynamic.items()):
         prop = pmap.get_property(name)
@@ -209,7 +217,7 @@ def _normalize_split(split: SplitSpec | NormalizedSplit | None) -> NormalizedSpl
                 f"(a Property and its name, or two properties with the same name)."
             )
         out[name] = {
-            str(trait): value if isinstance(value, RateOps) else float(cast(float, value))
+            str(trait): value if isinstance(value, RateOps) else float(value)
             for trait, value in proportions.items()
         }
     return out
@@ -245,7 +253,7 @@ def _validate_split(
             # renormalised within each group (see DynamicSplit).
             resolved[name] = dict(proportions)
             continue
-        numbers = {trait: float(cast(float, value)) for trait, value in proportions.items()}
+        numbers = {trait: _number(value) for trait, value in proportions.items()}
         if any(value < 0.0 for value in numbers.values()):
             raise ValueError(f"split[{name!r}] proportions must be >= 0.")
         total = sum(numbers.values())
@@ -541,10 +549,10 @@ def _concat_dynamic_splits(parts: Sequence[EdgeArrays]) -> DynamicSplit | None:
     # Parts may name different trait subsets; re-index each part's codes onto
     # the union of traits per property, keeping the shared expressions.
     traits: list[tuple[str, ...]] = []
-    values: list[tuple[RateOps, ...]] = []
+    values: list[tuple[RateOps[Any], ...]] = []
     remaps: list[list[NDArray[np.int32]]] = [[] for _ in present]
     for row in range(len(first.names)):
-        union: dict[str, RateOps] = {}
+        union: dict[str, RateOps[Any]] = {}
         for dyn in present:
             for trait, value in zip(dyn.traits[row], dyn.values[row], strict=True):
                 union.setdefault(trait, value)
@@ -575,7 +583,7 @@ def _concat_dynamic_splits(parts: Sequence[EdgeArrays]) -> DynamicSplit | None:
     )
 
 
-def _chain_rate(rate: object) -> float | RateOps:
+def _chain_rate(rate: object) -> float | RateOps[Any]:
     """A ``TraitChain`` rate: a plain number as ``float``, else a rate expression."""
     if isinstance(rate, (bool, np.bool_)):
         raise TypeError(f"TraitChain rate must be a number or a rate expression, got {rate!r}.")
@@ -633,7 +641,7 @@ class TraitChain:
 
     property: Property
     pairs: tuple[tuple[str, str], ...]
-    rates: tuple[float | RateOps, ...] | None = None
+    rates: tuple[float | RateOps[Any], ...] | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "pairs", tuple((str(a), str(b)) for a, b in self.pairs))
@@ -661,7 +669,7 @@ class TraitChain:
         rate = self.rates[index]
         return rate if isinstance(rate, float) else 1.0
 
-    def rate_adjustments(self) -> tuple[tuple[RateOps, Selector], ...]:
+    def rate_adjustments(self) -> tuple[tuple[RateOps[Any], Selector], ...]:
         """``(rate, where)`` for each pair whose rate is an expression, in pair order."""
         if self.rates is None:
             return ()
