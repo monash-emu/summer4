@@ -320,7 +320,7 @@ core on import, and parallel MCMC chains when the devices allow.
 | 39 | M | CP6 | `feat/shared-nodes-and-fields` | `plans/unified-lazy-idiom.plan.md` | Step 39 | done | — |
 | 40 | M | CP6 | `feat/save-expressions` | `plans/save-expressions.plan.md` | Part C | done | CX32 |
 | 41 | M | CP6 | `feat/save-expressions` | `plans/save-expressions.plan.md` | Parts A, B | done | CX31 |
-| 42 | M | CP6 | `feat/callable-doors` | `plans/phase-m-revised.plan.md` | Step 42 | planned | CX33 CX11 |
+| 42 | M | CP6 | `feat/callable-doors` | `plans/phase-m-revised.plan.md` | Step 42 | done | CX33 CX11 |
 | 43 | M | CP6 | `feat/typed-stages` | `plans/phase-m-revised.plan.md` | Step 43 | planned | CX34 |
 | 44 | M | CP6 | `docs/unified-lazy-idiom` | `plans/phase-m-revised.plan.md` | Step 44 | planned | — |
 | 45 | M | — | `chore/remove-deprecated-doors` | `plans/unified-lazy-idiom.plan.md` | Step 45 | done | — |
@@ -3201,6 +3201,9 @@ is marked done.
 
 ## Step 42 — `feat/callable-doors`
 
+**Landed:** feat/callable-doors, PR #101 (into `integrate/phase-m`), 2026-12-21.
+**Worker:** Claude haiku; checker sonnet; attempts 1 (haiku).
+
 ### Summary
 
 A custom force-of-infection shape can learn parameters:
@@ -3282,6 +3285,38 @@ expression in a rate slot, `Time()` in an initial population and a step-stage li
 The go/no-go spike is done and is **go**: `scripts/spikes/typed_stage_spike.py` is the
 reference for the typing. Every runtime check stays. It lands on `feat/typed-stages` and closes
 `CX34`.
+
+### What the previous worker left you
+
+Steps 36–38, 53, 54 and 42 are on `integrate/phase-m`. What the plan's step 43 text could not
+know, because it was written before them:
+
+- **More modules name `RateOps` now.** Besides the plan's list: `results/expr.py` (`Saved`,
+  `OutputRef`, `PostOp`, `PostValue`, `as_post`, `eval_post`, `node_stage`), `results/plan.py`
+  (`_PostOpChain`'s operators return post nodes), `results/outputset.py` (`_lift`, the
+  `_lifted` memo), `flows/stages.py` (`contains_post`, `join_stages`), `epi/infection.py`
+  (`custom_kind.args`). Start from `grep -rln RateOps src/summer4`.
+- **Post-op methods on `RateOps`** (`select`, `sum_by`, `rolling`, `cumsum`,
+  `cumulative_integral`, `midpoint`, `integrate_intervals`, `integrate`, `at`, `at_times`,
+  `array`, `scalar`, `with_values`, `between`, `reduce_by`, `resample`) return a post-stage
+  node whatever the receiver's stage: type them `-> RateOps[Post]`. `RateOps.__getitem__`
+  returns an `Item` of the receiver's stage: `-> RateOps[S]`. `FlowRef.sum_by` and
+  `FieldRef.__getitem__` are overrides with their own return types; keep them compatible.
+- **Operators with a post operand** go through `_post_operands` / `as_post`, and a plain
+  number or array becomes a `PostValue`; the overloads must give `RateOps[Post]` whenever
+  either side is post-stage or a save spec.
+- **Slots that take only earlier stages:** flow rates, adjustments and split proportions
+  (`RateOps[Step]`: run or step); initial-population values and `eval_closed`
+  (`RateOps[Run]`); `OutputSet.set` (`RateOps[Post]`: anything). The runtime checks
+  (`contains_post`, the `initial.py` validators) stay; the types are an earlier, partial
+  version of them. `custom_kind(fn, *args)` takes `RateOps[Step]` arguments.
+- `scripts/spikes/typed_stage_spike.py` is the worked pattern (go decision recorded in the
+  plan): markers `Post`, `Step(Post)`, `Run(Step)`, covariant `S`, child fields typed
+  `RateOps[S]`, `Defer` / `Lookup` with `[S: Post = Any]`.
+- mypy runs strict over `src/summer4` only (57 files clean today). `tests/` is not
+  type-checked; the new `tests/typing/` cases are checked by the test the plan describes.
+- Pass pytest explicit paths through `laptop-run.sh`: a bare `pytest -q` runs the whole suite.
+  `pixi run test` takes about 13 minutes (1367 tests).
 
 ### Worker
 
