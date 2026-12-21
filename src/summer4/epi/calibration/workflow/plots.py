@@ -138,6 +138,14 @@ def _gapped(
     return x, y, draw
 
 
+def _require_series(runs: Any, output: str) -> None:
+    if output in runs.array_names:
+        raise ValueError(
+            f"{output!r} is not a time series (it is in PosteriorRuns.arrays); "
+            "read it with samples(), difference() or array_quantiles()."
+        )
+
+
 def plot_spaghetti(
     runs: Any,
     output: str,
@@ -160,6 +168,7 @@ def plot_spaghetti(
     layer is one legend entry. ``targets`` is passed to :func:`add_targets`
     with ``output``. Returns the figure (``fig``, when given).
     """
+    _require_series(runs, output)
     scen = runs.scenario_names[0] if scenario is None else scenario
     traj = np.asarray(runs.samples(scen, output), dtype=float)
     rows = np.arange(traj.shape[0])
@@ -253,6 +262,7 @@ def plot_ribbons(
     quantile is a line. Traces per scenario: ``len(q) // 2`` bands plus the
     middle line. ``scenarios`` defaults to all of them. Returns the figure.
     """
+    _require_series(runs, output)
     names = list(runs.scenario_names if scenarios is None else scenarios)
     fig, created = _new_or(fig)
     palette = _palette()
@@ -293,6 +303,7 @@ def plot_scenarios(
     has less of ``output`` than ``ref``. ``relative=True`` divides by the ref
     draw. ``scenarios`` defaults to every scenario except ``ref``.
     """
+    _require_series(runs, output)
     if ref not in runs.scenario_names:
         raise KeyError(f"Unknown ref scenario {ref!r}. Known: {list(runs.scenario_names)}.")
     names = [s for s in (runs.scenario_names if scenarios is None else scenarios) if s != ref]

@@ -41,7 +41,8 @@ class PosteriorRuns:
     """Per-draw scenario outputs with Kiribati quantile / difference summaries.
 
     ``samples(scenario, output)`` returns shape ``(n, t)`` for a series and
-    ``(n, ...)`` for an output in ``arrays``. Quantile frames use
+    ``(n, ...)`` for an output in ``arrays``; ``difference()`` gives the paired
+    per-draw difference of two scenarios, in the same shapes. Quantile frames use
     a time index and MultiIndex columns ``(output, quantile)`` with quantile
     labels as strings. Difference frames use a quantile index and ``X`` /
     ``X_relative`` columns for each logical name in ``outputs=``.
@@ -115,7 +116,9 @@ class PosteriorRuns:
         *,
         relative: bool = False,
     ) -> np.ndarray:
-        """Per-draw difference from ``ref`` over time; shape ``(n, t)``.
+        """Per-draw difference from ``ref`` over time.
+
+        Shape ``(n, t)`` for a series and ``(n, ...)`` for an output in ``arrays``.
 
         Draw ``i`` of ``scenario`` is paired with draw ``i`` of ``ref`` (the same
         parameters), so the spread is the uncertainty in the *effect*, not the

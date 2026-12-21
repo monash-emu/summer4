@@ -31,6 +31,7 @@ DEFAULT_TIMEOUT_S = 120.0
 TIMEOUT_S = {
     "22-calibration-seeded-mcmc.ipynb": 300.0,
     "24-calibration-entry-points.ipynb": 180.0,
+    "25-calibration-workflow.ipynb": 360.0,
     "28-calibration-custom-posterior.ipynb": 180.0,
     "29-calibration-nuts-tuning.ipynb": 720.0,
     "38-calibration-multi-model.ipynb": 420.0,

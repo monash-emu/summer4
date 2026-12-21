@@ -16,6 +16,7 @@ from summer4 import (
     Compartments,
     FlowModel,
     OutputSet,
+    Param,
     Params,
     Property,
     PropertyData,
@@ -365,3 +366,27 @@ def test_plot_chains_takes_numpyro_mcmc_and_mappings(setup: dict[str, Any]) -> N
     assert from_map.layout.title.text.startswith("Chains: worst R-hat")
     with pytest.raises(TypeError, match="plot_chains takes"):
         wf.plot_chains(42)
+
+
+# --- array outputs are not time series ---------------------------------------
+
+
+@pytest.mark.parametrize("plot", ["plot_spaghetti", "plot_ribbons", "plot_scenarios"])
+def test_plots_refuse_an_output_in_arrays(setup: dict[str, Any], plot: str) -> None:
+    projection = OutputSet()
+    projection["infectious"] = Compartments(where=Property("state", ("S", "I", "R"))["I"]).sum_by()
+    projection["r0"] = Param("infection") / Param("recovery")
+    scenarios = {
+        "baseline": Scenario(outputs=projection),
+        "faster recovery": Scenario(params={"recovery": 0.3}, outputs=projection),
+    }
+    runs = setup["bm"].posterior_runs(
+        setup["sampled"], n=4, seed=0, batch_size=4, scenarios=scenarios
+    )
+    assert "r0" in runs.array_names
+    with pytest.raises(ValueError, match="is not a time series") as err:
+        getattr(wf, plot)(runs, "r0")
+    assert str(err.value) == (
+        "'r0' is not a time series (it is in PosteriorRuns.arrays); "
+        "read it with samples(), difference() or array_quantiles()."
+    )

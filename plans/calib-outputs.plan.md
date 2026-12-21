@@ -20,9 +20,13 @@ isProject: false
 # Calibration outputs (WP19 / step 28)
 
 Follows `plans/calibration-toolkit.plan.md` *Step 28*, as corrected by the
-roadmap's step 28 section. Closes `CW10`–`CW11`. Stacked on
-`feat/calib-composable` (step 30, PR #45), which was not yet merged when this
-step started.
+roadmap's step 28 section. Closes `CW10`–`CW11`. The branch was stacked on
+`feat/calib-composable` (step 30) and was merged onto Phase M in December. That
+merge moved the spellings (`derived_refs` to `field_refs`, `SaveFn` outputs to
+`sum_by()`), left `differences()` with Phase M's `sign=` (now built on
+`difference()`), and a fix round followed: the plots refuse an output in
+`PosteriorRuns.arrays` with a `ValueError`, `25-calibration-workflow.ipynb` got a
+notebook timeout, and the docs, changelog and roadmap were brought up to date.
 
 ## What ships
 

@@ -73,6 +73,24 @@ Narrative release notes for the documentation site live in
   calls `fn(infectious, denominator, k)`, so parameters reach the function and are learned
   (roadmap step 42, closes `CX11`).
 
+- **Post-calibration figures** (roadmap step 28, closes `CW10` and `CW11`, so the calibration
+  workflow ledger reads 11 of 11; acceptance notebook
+  `examples/notebooks/25-calibration-workflow.ipynb`). `wf.plot_spaghetti` (one line per sampled
+  draw), `wf.plot_ribbons` (a filled band per quantile pair and the median, per scenario) and
+  `wf.plot_scenarios` (ribbons of each scenario's paired per-draw difference from a reference,
+  absolute or `relative=`) draw a `PosteriorRuns` from any stage (`Candidates`, `OptimizeRun`,
+  `MCMCRun` or `InferenceData`); `wf.plot_design`, `wf.plot_optimisation` and `wf.plot_chains`
+  (per-chain traces with split R-hat and bulk ESS, and an `MCMCRun`'s chunk boundaries) draw the
+  stages; `wf.add_targets` overlays calibration targets, matched to an output by `Target.key`.
+  Every function returns a Plotly figure, and all but `wf.plot_chains` (which builds its own
+  subplots) take `fig=` to draw onto an existing one (`wf.add_targets` takes it as its first
+  argument), so layers compose; `wf.DEFAULT_QUANTILES` is the default `q`. The figures draw time
+  series only: an output in `PosteriorRuns.arrays` raises `ValueError`.
+  `PosteriorRuns.difference(scenario, ref, output, relative=)` returns the paired per-draw
+  difference (`(draw, time)` for a series, `(draw, ...)` for an array output), and
+  `differences()` now uses it, with the same results. Plotly (`>=5.24`) is added to the
+  `calibration` extra and imported only when a figure is drawn.
+
 ### Changed
 
 - A bare callable `ForceOfInfection(kind=...)` now raises `TypeError`: wrap the function as

@@ -29,7 +29,7 @@ pip install "summer4[calibration,pandas,frames] @ git+https://github.com/monash-
 
 | Extra | Packages | When you need it |
 | --- | --- | --- |
-| `calibration` | numpyro, optax | Sampling and MAP fits |
+| `calibration` | numpyro, optax, arviz, scipy, plotly | Sampling, MAP fits and calibration figures |
 | `pandas` | pandas | `Output.to_pandas`, `Result.to_frame(backend="pandas")` |
 | `frames` | polars, pyarrow | `Output.to_frame`, `Result.to_frame` |
 

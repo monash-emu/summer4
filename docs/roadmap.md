@@ -28,6 +28,10 @@ Rates and outputs are written in one way (Phase M, finished):
 - **Outputs from parameters alone.** `outputs["r0"] = Param("beta") / Param("gamma")` is an output, and `posterior_runs` returns it, and any time-free output, for every posterior draw (`PosteriorRuns.arrays`).
 - **Custom force of infection with parameters.** `ForceOfInfection(kind=custom_kind(fn, Param("k")))` passes parameters to your shape, so they can be learned.
 
+After calibrating, `summer4.epi.calibration.workflow` draws the results:
+
+- **Figures of the results.** Many fitted or sampled runs as overlaid lines (`wf.plot_spaghetti`), quantile ribbons with the observed targets on top (`wf.plot_ribbons`, `wf.add_targets`), each scenario's effect against a baseline (`wf.plot_scenarios`), and the design, optimisation and MCMC chains (`wf.plot_design`, `wf.plot_optimisation`, `wf.plot_chains`).
+
 Not covered yet: comparisons and `np.where` on expressions, `np.sum` or `np.cumsum` of an output, a lazy peak, and a saved expression grouped by more than one property. Each is recorded as a future plan in the repository.
 
 ## Still here, on the way out
@@ -36,7 +40,6 @@ Nothing is on the way out: every older way of writing a model has been removed o
 
 ## Coming next
 
-- **Step 28** will draw plots of calibrated outputs: many fitted runs as overlaid lines, and quantile ribbons with the observed targets on top.
 - **Track G (steps 16 to 19)** will add susceptibility to the force of infection, contact-survey matrices, and textbook chapters 15 to 19.
 
 For the full plan, see the [project roadmap on GitHub](https://github.com/monash-emu/summer4/blob/main/docs/dev/roadmap.md).
