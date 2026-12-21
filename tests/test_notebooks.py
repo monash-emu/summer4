@@ -20,6 +20,7 @@ from pathlib import Path
 from types import FrameType
 
 import pytest
+from tests.helpers.latest_jax import cx45_xfail
 
 NOTEBOOK_DIR = Path(__file__).resolve().parents[1] / "examples" / "notebooks"
 
@@ -37,6 +38,12 @@ TIMEOUT_S = {
     "43-laplace-fd-hessian.ipynb": 240.0,
 }
 
+# Per-notebook extra marks. Notebook 38 builds ``MCMC`` without ``chain_method``, so numpyro
+# picks "parallel" (CX45).
+EXTRA_MARKS: dict[str, list[pytest.MarkDecorator]] = {
+    "38-calibration-multi-model.ipynb": [cx45_xfail(AssertionError)],
+}
+
 # Grace after the soft timeout before a C-level watchdog dumps every thread's
 # stack and exits the process (for a hang inside compiled code, where the
 # soft timeout's Python exception never gets a chance to run).
@@ -48,8 +55,11 @@ def _notebook_paths() -> list[Path]:
 
 
 def _notebook_params() -> list[object]:
-    marks = [pytest.mark.notebook, pytest.mark.slow]
-    return [pytest.param(path, id=path.name, marks=marks) for path in _notebook_paths()]
+    base = [pytest.mark.notebook, pytest.mark.slow]
+    return [
+        pytest.param(path, id=path.name, marks=base + EXTRA_MARKS.get(path.name, []))
+        for path in _notebook_paths()
+    ]
 
 
 def notebook_timeout(name: str) -> float:

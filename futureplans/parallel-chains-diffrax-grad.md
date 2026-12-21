@@ -44,3 +44,5 @@ section D and `CX45` are updated, and the Euler-only test becomes a default-solv
 Likely routes: an equinox/diffrax fix upstream, or a workaround that avoids the
 closure-conversion mismatch (for example `adjoint=diffrax.DirectAdjoint()` or
 `RecursiveCheckpointAdjoint` settings under shard_map).
+
+Strict expected failures to remove when this is fixed (marker `CX45_XFAIL` / `cx45_xfail` in `tests/helpers/latest_jax.py`, active on JAX >= 0.11): `tests/test_calib_mcmc_chunk_cache.py::test_after_warmup_until_matches_numpyro[parallel]`, `tests/test_calib_multi_model.py::test_gate_joint_pools_recovery`, and notebook `38-calibration-multi-model.ipynb` (`EXTRA_MARKS` in `tests/test_notebooks.py`; its `MCMC` has no `chain_method`, so numpyro defaults to parallel). They turn red by themselves once the limitation is gone.

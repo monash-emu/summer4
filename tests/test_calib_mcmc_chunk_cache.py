@@ -20,6 +20,7 @@ import pytest
 numpyro = pytest.importorskip("numpyro")
 import numpyro.distributions as dist  # noqa: E402
 from numpyro.infer import MCMC, NUTS  # noqa: E402
+from tests.helpers.latest_jax import PARALLEL_RECOMPILE_XFAIL  # noqa: E402
 
 from summer4.epi.calibration import workflow as wf  # noqa: E402
 
@@ -116,7 +117,10 @@ def test_chain_method_restored_and_mcmc_still_usable(method: str) -> None:
     assert np.asarray(mcmc.get_samples(group_by_chain=True)["x"]).shape == (2, 10, 3)
 
 
-@pytest.mark.parametrize("method", METHODS)
+@pytest.mark.parametrize(
+    "method",
+    [pytest.param(m, marks=PARALLEL_RECOMPILE_XFAIL) if m == "parallel" else m for m in METHODS],
+)
 def test_after_warmup_until_matches_numpyro(method: str) -> None:
     def make(n: int) -> MCMC:
         return _mcmc(method, num_warmup=n)

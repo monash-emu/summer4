@@ -35,6 +35,7 @@ from tests.gate_multi_model import (
     OPT_SEED,
     build_gate,
 )
+from tests.helpers.latest_jax import CX45_XFAIL
 
 from summer4 import (
     Compartments,
@@ -406,6 +407,7 @@ def _width(x: np.ndarray) -> float:
     return float(np.quantile(x, 0.9) - np.quantile(x, 0.1))
 
 
+@CX45_XFAIL
 def test_gate_joint_pools_recovery() -> None:
     gate = build_gate()
     bm_a = gate.models["a"]
