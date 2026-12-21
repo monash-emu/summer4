@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from summer4 import FlowModel, Param, Property, PropertyMap, TransitionFlow
-from summer4.epi import FOIKind, ForceOfInfection, MixingMatrix
+from summer4.epi import FOIKind, ForceOfInfection, MixingMatrix, custom_kind
 
 
 class _GenParams(NamedTuple):
@@ -98,7 +98,7 @@ def test_exponent_rejected_for_other_kinds() -> None:
             "infection",
             infectious=state["I"],
             group_by=age,
-            kind=as_freq,
+            kind=custom_kind(as_freq),
             exponent=1.0,
         )
 

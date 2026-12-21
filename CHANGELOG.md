@@ -18,9 +18,15 @@ Narrative release notes for the documentation site live in
   parameter-only output such as R0) is returned in `PosteriorRuns.arrays` (`(draw, ...)` per
   scenario and name, listed in `array_names`) and read by `samples`. The series block is
   unchanged, and `array_quantiles(q=)` summarises scalar array outputs.
+- `custom_kind(fn, *args)` (exported from `summer4.epi`) is a custom force-of-infection shape
+  whose arguments are rate expressions: `ForceOfInfection(kind=custom_kind(fn, Param("k")))`
+  calls `fn(infectious, denominator, k)`, so parameters reach the function and are learned
+  (roadmap step 42, closes `CX11`).
 
 ### Changed
 
+- A bare callable `ForceOfInfection(kind=...)` now raises `TypeError`: wrap the function as
+  `kind=custom_kind(fn)`. The callable kind is removed, with no deprecation cycle.
 - `OutputSet` stores and evaluates one expression type, `RateOps`, with the post-solve
   stage on the same nodes as rates (roadmap step 38, closes `CX30`). `OutputExpr` is gone:
   `outputs.ref(name)` and the chains on a save spec (`Compartments().sum_by()`) now return

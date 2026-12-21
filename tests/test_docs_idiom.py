@@ -30,8 +30,9 @@ FORBIDDEN = [
     "OutputExpr",
 ]
 # ``kind=`` followed by a lambda, or by a bare lowercase identifier. Strings
-# (quote), ``FOIKind.X`` (capitalised) and other non-identifier starts pass.
-KIND_CALLABLE = re.compile(r"\bkind\s*=\s*(lambda\b|[a-z_][A-Za-z0-9_]*\b)")
+# (quote), ``FOIKind.X`` (capitalised), ``custom_kind(...)`` and other
+# non-identifier starts pass.
+KIND_CALLABLE = re.compile(r"\bkind\s*=\s*(?!custom_kind\()(lambda\b|[a-z_][A-Za-z0-9_]*\b)")
 
 
 def _is_excluded(path: Path) -> bool:
