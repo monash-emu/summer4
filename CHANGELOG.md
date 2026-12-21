@@ -24,6 +24,9 @@ Narrative release notes for the documentation site live in
   A nested parameter path that collides with one is written `Param("x")["at"]`. A post-op
   on a constant raises `TypeError`. A rate
   expression cannot be iterated.
+  `between`, `reduce_by`, `resample` (like the other post-op names) and indexing are now
+  methods on every rate expression, so a parameter field with one of those names is reached
+  with `Param("x")["between"]`.
 - `Defer` accepts post-stage arguments (such as `outputs.ref(...)`); `defer(f)(...)` passes
   numbers, `int`, `bool` and arrays to `f` as written.
 

@@ -3,6 +3,7 @@ and a ``defer`` that returns several outputs."""
 
 from __future__ import annotations
 
+from collections import defaultdict
 from typing import Any, NamedTuple
 
 import jax
@@ -418,3 +419,122 @@ def test_a_field_of_the_wrong_shape_names_the_field() -> None:
     outputs["a"] = fields.a
     with pytest.raises(TypeError, match="field 'b'"):
         _run(outputs)
+
+
+def test_a_hidden_bundle_read_by_field_is_not_returned() -> None:
+    calls: list[int] = []
+
+    def split(inc: Output) -> Two:
+        calls.append(1)
+        values = inc.array()
+        return Two(values * 2.0, values + 1.0)
+
+    outputs = OutputSet()
+    outputs.flow("inc", "inf")
+    outputs.set("both", defer(split)(outputs.ref("inc")), keep=False)
+    fields = field_refs(outputs.ref("both"), Two)
+    outputs["a"] = fields.a
+    outputs["b"] = fields.b
+    cm = _sir()
+    result = cm.run(PARAMS, Y0, save=outputs.plan(), **EULER)
+    named = outputs.evaluate(result, PARAMS)
+    inc = np.asarray(named["inc"].array())
+    np.testing.assert_allclose(np.asarray(named["a"].array()), 2.0 * inc, rtol=1e-12)
+    np.testing.assert_allclose(np.asarray(named["b"].array()), inc + 1.0, rtol=1e-12)
+    assert "both" not in named.outputs and "both" not in named.arrays
+    assert calls == [1]
+    with pytest.raises(TypeError, match="name one field"):
+        outputs.evaluate(result, PARAMS, names=["both"])
+
+
+class Outer(NamedTuple):
+    inner: Any
+    c: Any
+
+
+def test_a_nested_named_tuple_bundle_is_read_by_field_after_the_solve() -> None:
+    def nest(inc: Output) -> Outer:
+        v = inc.array()
+        return Outer(inner=Two(v * 2.0, v + 1.0), c=v * 5.0)
+
+    outputs = OutputSet()
+    outputs.flow("inc", "inf")
+    top = field_refs(defer(nest)(outputs.ref("inc")), Outer)
+    inner = field_refs(top.inner, Two)
+    outputs["a"] = inner.a
+    outputs["b"] = inner.b
+    outputs["c"] = top.c
+    named = _run(outputs)
+    inc = np.asarray(named["inc"].array())
+    np.testing.assert_allclose(np.asarray(named["a"].array()), 2.0 * inc, rtol=1e-12)
+    np.testing.assert_allclose(np.asarray(named["b"].array()), inc + 1.0, rtol=1e-12)
+    np.testing.assert_allclose(np.asarray(named["c"].array()), 5.0 * inc, rtol=1e-12)
+
+
+def test_a_nested_bad_field_names_its_path() -> None:
+    def bad(inc: Output) -> Outer:
+        v = inc.array()
+        return Outer(inner=Two(v, v[:3]), c=v)
+
+    outputs = OutputSet()
+    outputs.flow("inc", "inf")
+    top = field_refs(defer(bad)(outputs.ref("inc")), Outer)
+    outputs["c"] = top.c
+    with pytest.raises(TypeError, match=r"inner\.b"):
+        _run(outputs)
+
+
+def test_a_dict_and_a_defaultdict_return_come_back_as_dicts() -> None:
+    from summer4.results.expr import apply_deferred
+
+    out = apply_deferred(lambda: {"a": 1.0, "n": {"b": 2.0}}, [], {})
+    assert type(out) is dict and type(out["n"]) is dict
+    mapped = defaultdict(float)
+    mapped["a"] = 3.0
+    got = apply_deferred(lambda: mapped, [], {})
+    assert type(got) is dict and got == {"a": 3.0}
+
+    def split(inc: Output) -> Any:
+        values = inc.array()
+        bundle: defaultdict[str, Any] = defaultdict(float)
+        bundle["a"] = values * 3.0
+        return bundle
+
+    outputs = OutputSet()
+    outputs.flow("inc", "inf")
+    outputs["a"] = defer(split)(outputs.ref("inc"))["a"]
+    named = _run(outputs)
+    np.testing.assert_allclose(
+        np.asarray(named["a"].array()), 3.0 * np.asarray(named["inc"].array()), rtol=1e-12
+    )
+
+
+def test_taking_a_field_of_a_non_bundle_raises_a_clear_error_after_the_solve() -> None:
+    outputs = OutputSet()
+    outputs.flow("inc", "inf")
+    outputs["x"] = outputs.ref("inc")["x"]
+    with pytest.raises(TypeError, match="Cannot take field 'x' of a Output"):
+        _run(outputs)
+
+
+def test_taking_a_field_of_a_non_bundle_raises_a_clear_error_in_a_model() -> None:
+    model = FlowModel(PMAP)
+    model.add_flow(TransitionFlow("inf", STATE["S"], STATE["I"], (Param("b") * Time())["x"]))
+    with pytest.raises(TypeError, match="Cannot take field 'x' of a "):
+        model.compile().run(PARAMS, Y0, **EULER)
+
+
+def test_a_post_op_on_a_step_stage_expression_cannot_be_a_flow_rate() -> None:
+    for rate in ((Param("b") * Time()).rolling(7), Reduce(Compartments()).sum_by()):
+        model = FlowModel(PMAP)
+        model.add_flow(TransitionFlow("inf", STATE["S"], STATE["I"], rate))
+        with pytest.raises(ValueError, match="cannot read a post-solve output"):
+            model.compile()
+
+
+def test_numpy_integer_arguments_digest_like_python_ints() -> None:
+    ref = OutputSet().ref("inc")
+    assert _rate_bytes(ref.between(np.int64(1), 3)) == _rate_bytes(ref.between(1, 3))
+    assert _rate_bytes(ref.between(np.int32(1), np.int8(3))) == _rate_bytes(ref.between(1, 3))
+    node = ref.at_times(np.array([1, 2]))
+    assert isinstance(_rate_bytes(node), bytes)

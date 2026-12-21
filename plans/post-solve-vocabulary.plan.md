@@ -26,3 +26,20 @@ Implements Step 53 of `plans/phase-m-revised.plan.md`; notebook: 27, written in 
    is not in this branch's tree yet (the plan names it).
 7. **Guide notebook verification.** Nothing in `tests/` runs `docs/guide/*.ipynb`; they run only in the
    docs build. The new cells were executed as a script on the laptop and the numbers checked.
+
+## Fix round 1
+
+1. **Hidden bundles.** `OutputSet.evaluate` raised "name one field" for every evaluated bundle,
+   including a `keep=False` one only read by `field_refs`. It now raises only for a name being
+   returned (kept, or asked for via `names=`); a hidden bundle stays in `computed` for its readers
+   and is left out of the returned outputs and arrays.
+2. **Nested bundles.** `apply_deferred` recurses into tuple / NamedTuple / Mapping fields
+   (`_apply_nested`). Rebuild: NamedTuple to its own type, other tuple to `tuple`, any Mapping
+   (`dict`, `defaultdict`, ...) to `dict`. A bad field's error names its dotted path (`inner.b`).
+3. **Indexing a non-bundle.** Both `Item` evaluation sites (`eval_post`, `_eval_rate`) turn a failed
+   lookup (`AttributeError`, `KeyError`, `IndexError`, `TypeError`) into a `TypeError`
+   "Cannot take field ... of a ...", chained `from None`. The argument is evaluated outside the `try`.
+4. **Test only.** A post-op on a step-stage expression used as a flow rate is rejected at `compile`.
+5. **`_arg_bytes`** accepts `np.integer` and `np.bool_`, digested like the matching Python value.
+6. **`CHANGELOG.md`** notes that `between`, `reduce_by`, `resample` and indexing are rate-expression
+   methods, so a parameter field of that name is `Param("x")["between"]`.

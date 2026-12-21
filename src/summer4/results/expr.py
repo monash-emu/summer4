@@ -102,29 +102,34 @@ def apply_deferred(fn: Callable[..., Any], args: list[Any], kwargs: dict[str, An
     returned as is.
 
     A ``tuple`` (including a ``NamedTuple``) or a ``Mapping`` is a bundle of values:
-    the contract is applied to each field separately and a value of the same
-    container type is returned, so ``field_refs`` can name each field.
+    the contract is applied to each field separately, recursing into fields that
+    are themselves bundles, so ``field_refs`` can name each field. A bundle is
+    rebuilt as follows: a ``NamedTuple`` as the same ``NamedTuple`` type, any other
+    tuple as a plain ``tuple``, a ``dict`` as a ``dict`` and any other ``Mapping``
+    as a ``dict``. A bad field's error names its path, for example ``inner.a``.
     """
     result = fn(*args, **kwargs)
     label = getattr(fn, "__name__", repr(fn))
     first = next((value for value in (*args, *kwargs.values()) if isinstance(value, Output)), None)
-    if isinstance(result, tuple):
-        names = getattr(result, "_fields", None) or tuple(range(len(result)))
+    return _apply_nested(label, first, result, ())
+
+
+def _apply_nested(label: str, first: Output | None, value: Any, path: tuple[str, ...]) -> Any:
+    """:func:`_apply_contract` on a value, or on each field of a bundle, recursively."""
+    if isinstance(value, tuple):
+        names = getattr(value, "_fields", None) or tuple(range(len(value)))
         fields = [
-            _apply_contract(label, first, value, f"field {name!r}")
-            for name, value in zip(names, result, strict=True)
+            _apply_nested(label, first, item, (*path, str(name)))
+            for name, item in zip(names, value, strict=True)
         ]
-        if hasattr(result, "_fields"):
-            return type(result)(*fields)
+        if hasattr(value, "_fields"):
+            return type(value)(*fields)
         return tuple(fields)
-    if isinstance(result, Mapping):
-        mapped = {
-            key: _apply_contract(label, first, value, f"field {key!r}")
-            for key, value in result.items()
+    if isinstance(value, Mapping):
+        return {
+            key: _apply_nested(label, first, item, (*path, str(key))) for key, item in value.items()
         }
-        rebuild: Callable[[dict[Any, Any]], Any] = type(result)
-        return mapped if type(result) is dict else rebuild(mapped)
-    return _apply_contract(label, first, result, None)
+    return _apply_contract(label, first, value, ".".join(path) if path else None)
 
 
 def _apply_contract(label: str, first: Output | None, result: Any, where: str | None) -> Any:
@@ -141,7 +146,7 @@ def _apply_contract(label: str, first: Output | None, result: Any, where: str | 
         want = tuple(jnp.shape(first.values))
     got = tuple(jnp.shape(result))
     if got != want:
-        what = "returned" if where is None else f"returned, in {where},"
+        what = "returned" if where is None else f"returned, in field {where!r},"
         raise TypeError(
             f"defer({label}) {what} an array of shape {got}; it must return an Output "
             f"or an array of the first Output argument's shape {want}."
@@ -159,6 +164,8 @@ def _arg_bytes(arg: object) -> bytes:
         return b"e" + str(arg.value).encode()
     if arg is None or isinstance(arg, (bool, int, float, str)):
         return b"v" + repr(arg).encode()
+    if isinstance(arg, (np.integer, np.bool_)):
+        return b"v" + repr(arg.item()).encode()
     if isinstance(arg, Property):
         return b"p" + arg.name.encode() + b"\0" + repr(arg.traits).encode()
     if isinstance(arg, SelectorOps):
@@ -414,9 +421,17 @@ def eval_post(
             return apply_deferred(node.fn, pos, kw)
         if isinstance(node, Item):
             value = walk(node.arg)
-            if isinstance(node.key, str) and not isinstance(value, Mapping):
-                return getattr(value, node.key)
-            return value[node.key]
+            try:
+                if isinstance(node.key, str) and not isinstance(value, Mapping):
+                    return getattr(value, node.key)
+                return value[node.key]
+            except (AttributeError, KeyError, IndexError, TypeError):
+                raise TypeError(
+                    f"Cannot take field {node.key!r} of a {type(value).__name__}: only a "
+                    "deferred function's tuple, NamedTuple or mapping result has fields. "
+                    "After the solve, an output read by a field must be a `defer`red "
+                    "function's bundle."
+                ) from None
         raise TypeError(f"Cannot evaluate a {type(node).__name__} after the solve.")
 
     return walk(expr)
