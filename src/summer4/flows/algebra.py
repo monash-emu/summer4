@@ -161,16 +161,28 @@ def operands_are_mixed(inputs: tuple[Any, ...]) -> bool:
 
 
 def _apply_mode(mode: DispatchMode, canonical: str, inputs: tuple[Any, ...]) -> Any:
+    if mode == "symbolic":
+        from summer4.flows.rates import BinOp, UnaryOp, _post_operands, as_rate
+
+        # Checked first: a post-stage operand makes every operand a post value, and a
+        # post-stage expression may legitimately mix with arrays, which
+        # ``operands_are_mixed`` would otherwise refuse.
+        post = _post_operands(*inputs)
+        if post is not None:
+            if len(post) == 1:
+                return UnaryOp(canonical, post[0])
+            return BinOp(canonical, post[0], post[1])
+        if operands_are_mixed(inputs):
+            from summer4.flows.rates import _MIXED_EXPR
+
+            raise TypeError(_MIXED_EXPR)
+        if len(inputs) == 1:
+            return UnaryOp(canonical, as_rate(inputs[0]))
+        return BinOp(canonical, as_rate(inputs[0]), as_rate(inputs[1]))
     if operands_are_mixed(inputs):
         from summer4.flows.rates import _MIXED_EXPR
 
         raise TypeError(_MIXED_EXPR)
-    if mode == "symbolic":
-        from summer4.flows.rates import BinOp, UnaryOp, as_rate
-
-        if len(inputs) == 1:
-            return UnaryOp(canonical, as_rate(inputs[0]))
-        return BinOp(canonical, as_rate(inputs[0]), as_rate(inputs[1]))
     if mode == "output":
         from summer4.results.output import Output
 

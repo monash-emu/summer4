@@ -10,9 +10,10 @@ from typing import Any, Final
 import numpy as np
 from numpy.typing import NDArray
 
+from summer4.flows._stage_markers import Run
 from summer4.flows.join import selector_properties
-from summer4.flows.rates import Const, RateOps, _rate_bytes, as_rate
-from summer4.flows.stages import rate_stage
+from summer4.flows.rates import Const, Number, RateOps, _rate_bytes, as_rate
+from summer4.flows.stages import contains_post, rate_stage
 from summer4.jax.propertydata import PropertyData
 from summer4.properties import Property
 from summer4.propertymap import PropertyMap
@@ -30,8 +31,8 @@ class _Remainder:
 
 REMAINDER: Final = _Remainder()
 
-BaseValue = float | RateOps | Callable[[Any], Any]
-WeightSpec = Mapping[str, float | RateOps | _Remainder] | RateOps | Callable[[Any], Any]
+type BaseValue = Number | RateOps[Run]
+type WeightSpec = Mapping[str, Number | RateOps[Run] | _Remainder] | RateOps[Run]
 
 
 @dataclass(frozen=True, slots=True)
@@ -284,17 +285,24 @@ class InitPlan:
         return PropertyData.wrap(self.pmap, y)
 
 
+_CALLABLE_MSG = (
+    "{where} was a callable; callables are no longer accepted here. Use a number, "
+    '``Param(...)``, or ``defer(f)(Param("a"), ...)`` instead.'
+)
+
+
 def _validate_base_value(value: BaseValue) -> BaseValue:
-    if callable(value) and not isinstance(value, RateOps):
-        return value
     if isinstance(value, (int, float, np.integer, np.floating)):
         return float(value)
     if isinstance(value, RateOps):
-        if rate_stage(value, params_are_static=True) != "run":
+        stage = "post" if contains_post(value) else rate_stage(value)
+        if stage != "run":
             raise ValueError(
-                f"Base value rate expression must be run-stage, got step-stage {value!r}."
+                f"Base value rate expression must be run-stage, got {stage}-stage {value!r}."
             )
         return value
+    if callable(value):
+        raise TypeError(_CALLABLE_MSG.format(where="base value"))
     raise TypeError(f"Unsupported base value type {type(value).__name__}.")
 
 
@@ -323,11 +331,6 @@ def _validate_weights(split: Split, prop: Property) -> tuple[tuple[str, ...] | N
         for trait, w in weights.items():
             if isinstance(w, _Remainder):
                 continue
-            if callable(w) and not isinstance(w, RateOps):
-                raise TypeError(
-                    f"Split on {prop.name!r}: callable weights must be the whole weights= "
-                    f"argument, not a per-trait mapping value."
-                )
             concrete_f = _concrete_float(w)
             if concrete_f is not None:
                 if concrete_f < 0:
@@ -335,9 +338,11 @@ def _validate_weights(split: Split, prop: Property) -> tuple[tuple[str, ...] | N
                 concrete.append(concrete_f)
                 continue
             if isinstance(w, RateOps):
-                if rate_stage(w, params_are_static=True) != "run":
+                stage = "post" if contains_post(w) else rate_stage(w)
+                if stage != "run":
                     raise ValueError(
-                        f"Split on {prop.name!r}: weight for {trait!r} must be run-stage."
+                        f"Split on {prop.name!r}: weight for {trait!r} must be run-stage, "
+                        f"got {stage}-stage."
                     )
                 has_dynamic = True
                 continue
@@ -354,7 +359,7 @@ def _validate_weights(split: Split, prop: Property) -> tuple[tuple[str, ...] | N
                 )
         if not has_dynamic and n_rem == 1 and float(sum(concrete)) > 1.0 + 1e-9:
             raise ValueError(f"Split on {prop.name!r}: non-REMAINDER weights sum to more than 1.")
-        coerced: dict[str, float | RateOps | _Remainder] = {}
+        coerced: dict[str, float | RateOps[Run] | _Remainder] = {}
         for trait, w in weights.items():
             if isinstance(w, _Remainder):
                 coerced[trait] = REMAINDER
@@ -364,11 +369,14 @@ def _validate_weights(split: Split, prop: Property) -> tuple[tuple[str, ...] | N
                 coerced[trait] = float(w)
         return keys, coerced
     if isinstance(weights, RateOps):
-        if rate_stage(weights, params_are_static=True) != "run":
-            raise ValueError(f"Split on {prop.name!r}: weights RateOps must be run-stage.")
+        stage = "post" if contains_post(weights) else rate_stage(weights)
+        if stage != "run":
+            raise ValueError(
+                f"Split on {prop.name!r}: weights RateOps must be run-stage, got {stage}-stage."
+            )
         return None, weights
     if callable(weights):
-        return None, weights
+        raise TypeError(_CALLABLE_MSG.format(where="Split.weights"))
     raise TypeError(f"Unsupported Split.weights type {type(weights).__name__}.")
 
 
@@ -381,8 +389,6 @@ def _concrete_float(w: object) -> float | None:
 
 
 def _base_digest(value: BaseValue) -> bytes:
-    if callable(value) and not isinstance(value, RateOps):
-        return b"fn" + str(id(value)).encode()
     if isinstance(value, (int, float, np.integer, np.floating)):
         return b"f" + np.float64(value).tobytes()
     assert isinstance(value, RateOps)
@@ -402,9 +408,8 @@ def _weight_digest(weights: WeightSpec, mapping_keys: tuple[str, ...] | None) ->
             else:
                 parts.append(b"f" + np.float64(float(w)).tobytes())
         return b"".join(parts)
-    if isinstance(weights, RateOps):
-        return b"r" + _rate_bytes(weights)
-    return b"fn" + str(id(weights)).encode()
+    assert isinstance(weights, RateOps)
+    return b"r" + _rate_bytes(weights)
 
 
 def _eval_base_value(
@@ -416,8 +421,6 @@ def _eval_base_value(
 ) -> Any:
     import jax.numpy as jnp
 
-    if callable(value) and not isinstance(value, RateOps):
-        return jnp.asarray(value(params))
     if isinstance(value, (int, float, np.integer, np.floating)):
         return jnp.asarray(float(value))
     return jnp.asarray(
@@ -476,19 +479,16 @@ def _eval_weight_table(
             stacked = stacked.at[..., rem_i].set(1.0 - others)
         return stacked / stacked.sum(axis=-1, keepdims=True)
 
-    if isinstance(weights, RateOps):
-        raw = eval_rate(
-            weights,
-            derived=params,
-            flow_values={},
-            flow_meta={},
-            pmap=pmap,
-            t=None,
-            y_arr=None,
-            captures={},
-        )
-    else:
-        raw = weights(params)
+    raw = eval_rate(
+        weights,
+        derived=params,
+        flow_values={},
+        flow_meta={},
+        pmap=pmap,
+        t=None,
+        y_arr=None,
+        captures={},
+    )
     table = jnp.asarray(raw)
     expected_rank = len(sp.by_K) + 1
     if table.ndim != expected_rank:

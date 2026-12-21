@@ -15,6 +15,7 @@ from summer4 import (
     FlowModel,
     OutputSet,
     Param,
+    Params,
     Property,
     PropertyData,
     PropertyMap,
@@ -23,7 +24,7 @@ from summer4 import (
     Target,
     TargetSet,
     TransitionFlow,
-    derived_refs,
+    field_refs,
 )
 from summer4.epi.calibration import (
     BayesianModel,
@@ -41,6 +42,7 @@ from summer4.epi.calibration import (
     priors_from_frame,
 )
 from summer4.epi.calibration.likelihoods import AggregateHow, resolve_scale
+from summer4.flows.rates import Time
 
 
 class _Rates(NamedTuple):
@@ -58,7 +60,7 @@ def _sir_fixture(
     """Compiled SIR, y0, targets at synthetic truth, and fixed-param dict."""
     state = Property("state", ("S", "I", "R"))
     pmap = PropertyMap.from_property(state)
-    refs = derived_refs(_Rates)
+    refs = field_refs(Params(), _Rates)
     model = FlowModel(pmap)
     model.add_flow(TransitionFlow("infection", state["S"], state["I"], refs.infection))
     model.add_flow(TransitionFlow("recovery", state["I"], state["R"], refs.recovery))
@@ -232,6 +234,56 @@ def test_hierarchical_sd_resolves_from_params() -> None:
     assert float(resolve_scale(lik_param.sd, {"sigma": 0.25})) == 0.25
 
 
+def test_rate_expression_scale_resolves_from_params() -> None:
+    assert float(resolve_scale(Param("a") * 2, {"a": 1.5})) == 3.0
+
+
+def test_rate_expression_scale_is_jittable_and_differentiable() -> None:
+    expr = np.exp(Param("log_k"))
+    expected = float(np.exp(0.3))
+
+    @jax.jit
+    def scale(log_k: Any) -> Any:
+        return resolve_scale(expr, {"log_k": log_k})
+
+    def scale_of(log_k: Any) -> Any:
+        return resolve_scale(expr, {"log_k": log_k})
+
+    np.testing.assert_allclose(float(scale(jnp.asarray(0.3))), expected, rtol=1e-5)
+    grad = float(jax.grad(scale_of)(jnp.asarray(0.3)))
+    assert np.isfinite(grad)
+    np.testing.assert_allclose(grad, expected, rtol=1e-5)
+
+
+def test_time_dependent_scale_is_rejected() -> None:
+    with pytest.raises(ValueError):
+        resolve_scale(Time(), {})
+
+
+def test_rate_expression_sd_matches_float_sd() -> None:
+    observed = jnp.asarray([1.0, 2.0, 3.0])
+    predicted = jnp.asarray([1.1, 1.9, 3.2])
+    expr = NormalLikelihood(sd=Param("s") * 2)
+    float_sd = NormalLikelihood(sd=1.0)
+    np.testing.assert_allclose(
+        float(expr.log_prob(observed, predicted, {"s": 0.5})),
+        float(float_sd.log_prob(observed, predicted, {})),
+        rtol=1e-5,
+    )
+
+
+def test_rate_expression_dispersion_matches_float_dispersion() -> None:
+    observed = jnp.asarray([3.0, 5.0, 8.0])
+    predicted = jnp.asarray([4.0, 6.0, 7.0])
+    expr = NegativeBinomial(dispersion=np.exp(Param("log_k")))
+    float_k = NegativeBinomial(dispersion=float(np.exp(0.3)))
+    np.testing.assert_allclose(
+        float(expr.log_prob(observed, predicted, {"log_k": 0.3})),
+        float(float_k.log_prob(observed, predicted, {})),
+        rtol=1e-5,
+    )
+
+
 def test_targetset_log_likelihood_matches_hand_mean() -> None:
     _cm, targets, result = _sir_run()
     params: dict[str, float] = {}
@@ -323,7 +375,7 @@ def test_log_density_jittable_and_map_near_truth() -> None:
         y0=y0,
         run_kwargs=dict(t0=0.0, t1=80.0, dt=1.0, solver="euler"),
     )
-    _pot, _post, z = bm._ensure_potential()
+    z = bm.init_point()
     jitted = jax.jit(bm.log_density)
     np.testing.assert_allclose(float(jitted(z)), float(bm.log_density(z)), rtol=1e-5)
     mapped = bm.find_map(steps=80, seed=0).best_params
@@ -356,8 +408,8 @@ def test_solver_failure_penalises_log_density() -> None:
             atol=1e-6,
         ),
     )
-    z_h = healthy._ensure_potential()[2]
-    z_f = failed._ensure_potential()[2]
+    z_h = healthy.init_point()
+    z_f = failed.init_point()
     assert float(failed.log_density(z_f)) < float(healthy.log_density(z_h)) - 1e20
     assert not bool(failed._run(failed.merge_params({"infection": 0.35})).solver.ok)
 
@@ -421,11 +473,13 @@ def test_sa_recovers_infection_in_95_interval() -> None:
         y0=y0,
         run_kwargs=dict(t0=0.0, t1=80.0, dt=1.0, solver="euler"),
     )
-    # SA wants a long warmup relative to NUTS; 500 is enough on this SIR.
+    # SA mixes slowly: 100 draws after 500 warm-up held about 30 distinct values, and whether
+    # that interval covered the truth depended on the seed. This length covers it for seeds 2-7
+    # in float64 and float32.
     run = bm.sample(
         "sa",
-        num_warmup=500,
-        num_samples=100,
+        num_warmup=2000,
+        num_samples=1000,
         num_chains=1,
         seed=2,
         progress_bar=False,
@@ -442,8 +496,8 @@ def _sir_with_outputs(
     cm, y0, targets, params, _ = _sir_fixture(infection=infection)
     state = Property("state", ("S", "I", "R"))
     outputs = OutputSet()
-    outputs["I"] = Compartments(where=state["I"]).total()
-    outputs["cum_I"] = outputs.ref("I").cumulative()
+    outputs["I"] = Compartments(where=state["I"]).sum_by()
+    outputs["cum_I"] = outputs.ref("I").cumulative_integral()
     return cm, y0, targets, params, outputs
 
 

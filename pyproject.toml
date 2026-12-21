@@ -1,6 +1,6 @@
 [project]
 name = "summer4"
-version = "0.2.0a5"
+version = "0.3.0a6"
 description = "JAX-native compartmental modelling platform"
 readme = "README.md"
 requires-python = ">=3.13"
@@ -54,7 +54,11 @@ target-version = "py313"
 src = ["src", "tests", "benchmarks", "scripts"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B", "SIM"]
+select = ["E", "F", "I", "UP", "B", "SIM", "PLW1514"]
+# PLW1514 (text IO without an explicit encoding) is a preview rule. Files read with the
+# locale default decode as cp1252 on Windows and fail on non-ASCII text.
+preview = true
+explicit-preview-rules = true
 
 [tool.black]
 line-length = 100
@@ -81,6 +85,7 @@ testpaths = ["tests"]
 pythonpath = ["src", "."]
 markers = [
     "slow: long-running tests",
+    "notebook: executes an example notebook (tests/test_notebooks.py)",
 ]
 
 [tool.coverage.run]

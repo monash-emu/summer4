@@ -17,7 +17,7 @@ from typing import Any, Literal
 
 import numpy as np
 
-from summer4.flows.edges import edge_labels, rewrite_edge_selector, sum_over_edge
+from summer4.flows.edges import edge_labels, rewrite_edge_selector, sum_by_edge
 from summer4.jax.propertydata import PropertyData
 from summer4.properties import Property, Trait
 from summer4.propertymap import Groups, PropertyMap
@@ -210,26 +210,41 @@ def _shared_pmap(left: Output, right: Output) -> PropertyMap | None:
     return left_map if left_map is not None else right_map
 
 
-def _exact_save_index(times: np.ndarray, when: When, epoch: Any, *, bound: str) -> int:
+def _exact_save_index(times: np.ndarray, when: When, epoch: Any, *, op: str, bound: str) -> int:
     """Index of ``when`` on ``times``. ``when`` must be a save time."""
     if isinstance(when, (int, float, np.floating)):
         t = float(when)
     else:
         if epoch is None:
-            raise TypeError(
-                f"cumulative {bound}={when!r} needs TimeAxis.epoch to become a model time."
-            )
+            raise TypeError(f"{op} {bound}={when!r} needs TimeAxis.epoch to become a model time.")
         t = float(np.asarray(epoch.to_model(when)).reshape(-1)[0])
     hits = np.flatnonzero(np.isclose(times, t, rtol=0.0, atol=0.0))
     if hits.size != 1:
         hits = np.flatnonzero(np.isclose(times, t, rtol=0.0, atol=1e-8))
     if hits.size != 1:
         raise ValueError(
-            f"cumulative {bound}={when!r} (model time {t}) is not a save time. "
+            f"{op} {bound}={when!r} (model time {t}) is not a save time. "
             f"Save times run from {float(times[0])} to {float(times[-1])} "
             f"({times.size} points)."
         )
     return int(hits[0])
+
+
+def _time_first(data: Any, t_ax: int, n: int) -> Any:
+    """``data`` with time moved to axis 0, checked against ``n`` save times."""
+    data_t = _xp().moveaxis(data, t_ax, 0)
+    if int(data_t.shape[0]) != n:
+        raise ValueError(f"Time axis length {data_t.shape[0]} does not match {n} save times.")
+    return data_t
+
+
+def _zero_outside(data_t: Any, i0: int, i1: int) -> Any:
+    """Zero the time-first ``data_t`` outside save indexes ``[i0, i1]``."""
+    xp = _xp()
+    n = int(data_t.shape[0])
+    idx = np.arange(n)
+    mask = ((idx >= i0) & (idx <= i1)).reshape((n,) + (1,) * (data_t.ndim - 1))
+    return xp.where(xp.asarray(mask), data_t, xp.zeros_like(data_t))
 
 
 @dataclass(frozen=True, slots=True)
@@ -281,9 +296,11 @@ class Output:
     def _combine(left: object, right: object, op: str) -> Output:
         """Binary op of an Output with a scalar, an array, or another Output.
 
-        Output ∘ Output requires the same time axis. Dim names broadcast when
-        they are equal or one side's names are a subset of the other's (a
-        per-age series divided by a total). Alignment is host-side; the
+        Output ∘ Output requires the same time axis when both sides have a
+        ``time`` dim. A time-free output (``integrate()``, ``at(t)``) has none:
+        it broadcasts across the other side's times, which the result keeps.
+        Dim names broadcast when they are equal or one side's names are a
+        subset of the other's (a per-age series divided by a total). Alignment is host-side; the
         arithmetic is traced through :func:`summer4.flows.algebra.apply_binary`.
 
         The result stays :class:`~summer4.jax.propertydata.PropertyData` when
@@ -325,7 +342,11 @@ class Output:
     def _combine_outputs(left: Output, right: Output, op: str) -> Output:
         from summer4.flows.algebra import apply_binary
 
-        _require_same_times(left.times, right.times)
+        left_timed = "time" in left.dims
+        right_timed = "time" in right.dims
+        if left_timed and right_timed:
+            _require_same_times(left.times, right.times)
+        times = right.times if right_timed and not left_timed else left.times
         dims = _broadcast_dim_order(left.dims, right.dims)
         left_arr = _broadcast_named(_as_array(left.values), left.dims, dims)
         right_arr = _broadcast_named(_as_array(right.values), right.dims, dims)
@@ -338,7 +359,7 @@ class Output:
             and values.shape[-1] == pmap.size
         ):
             values = PropertyData(pmap, values)
-        return Output(times=left.times, values=values, dims=dims)
+        return Output(times=times, values=values, dims=dims)
 
     def __neg__(self) -> Output:
         return self._map_unary("neg")
@@ -379,6 +400,51 @@ class Output:
     def _pmap(self) -> PropertyMap | None:
         return self.values.pmap if isinstance(self.values, PropertyData) else None
 
+    # --- plain arrays -----------------------------------------------------------------
+
+    def array(self) -> Any:
+        """The values as a plain array, axes in ``dims`` order.
+
+        A :class:`~summer4.jax.propertydata.PropertyData` is unwrapped; times,
+        dims and the map are dropped. Under ``jit`` this is the traced array
+        itself, with no added operations. :meth:`with_values` goes back.
+        """
+        return _as_array(self.values)
+
+    def scalar(self) -> Any:
+        """The value of a 0-d output (``dims == ()``), such as ``sum_by().integrate()``."""
+        arr = _as_array(self.values)
+        shape = tuple(np.shape(arr))
+        if shape != ():
+            raise ValueError(
+                f"scalar() needs a 0-d output, but dims {self.dims} have shape {shape}. "
+                "Reduce it first (sum_by(), integrate(), at()), or use array()."
+            )
+        return arr
+
+    def with_values(self, values: Any) -> Output:
+        """This output's times, dims and map with new ``values`` of the same shape.
+
+        The way back from :meth:`array`: compute on the plain array, then give
+        the result this output's axes so it can be plotted or scored by a
+        :class:`~summer4.results.targets.Target`.
+        """
+        if isinstance(values, Output):
+            raise TypeError(
+                "with_values() takes an array, not an Output. Combine Outputs directly, "
+                "or pass other.array()."
+            )
+        if isinstance(values, PropertyData):
+            values = values.data
+        want = tuple(np.shape(_as_array(self.values)))
+        got = tuple(np.shape(values))
+        if got != want:
+            raise ValueError(
+                f"with_values() got shape {got}; this output (dims {self.dims}) has shape "
+                f"{want}."
+            )
+        return self._with(values=_wrap_like(self.values, values))
+
     # --- compartment / edge selection -------------------------------------------------
 
     def select(self, sel: Selector | np.ndarray) -> Output:
@@ -406,42 +472,52 @@ class Output:
         data = _as_array(self.values)[..., idx]
         return self._with(values=PropertyData(submap, data))
 
-    def sum_over(
+    def sum_by(
         self,
-        prop: Property | str,
+        *props: Property | str,
         side: Literal["source", "dest"] | None = None,
     ) -> Output:
-        """Sum the aligned axis by trait of ``prop``.
+        """Sum across the strata, keeping time and the traits of ``props``.
 
-        On an edge output, ``side`` is required (``\"source\"`` or ``\"dest\"``) —
-        there is no safe default. On a compartment output, ``side`` must be
-        omitted.
+        ``sum_by()`` adds up every compartment (or edge) at each saved time:
+        dims ``("time", "compartment")`` become ``("time",)``. ``sum_by(age)``
+        keeps one column per age, and ``sum_by(age, strain)`` one per
+        (age, strain) pair. Time is never summed; reduce it separately with
+        :meth:`integrate`, :meth:`cumulative_integral`, :meth:`cumsum`, :meth:`rolling`
+        or :meth:`at`.
+
+        On an edge output with ``props``, ``side`` is required (``\"source\"``
+        or ``\"dest\"``) — there is no safe default. On a compartment output,
+        ``side`` must be omitted.
         """
+        if not props:
+            if side is not None:
+                raise ValueError("side= is only valid with properties to keep.")
+            if tuple(self.dims) == ("time",):
+                raise ValueError(
+                    "sum_by() keeps time, and this output has nothing else to sum. "
+                    "Reduce over time with integrate(), cumulative_integral() or rolling()."
+                )
+            data = _xp().sum(_as_array(self.values), axis=-1)
+            return self._with(values=data, dims=self.dims[:-1])
         pmap = self._pmap()
         if pmap is None:
-            raise TypeError("sum_over() requires PropertyData values.")
+            raise TypeError("sum_by(prop, ...) requires PropertyData values.")
         if _is_edge_output(self.dims):
             if side is None:
                 raise ValueError(
-                    "sum_over() on a flow (edge) output requires side='source' or "
+                    "sum_by() on a flow (edge) output requires side='source' or "
                     "side='dest'; neither is a safe default."
                 )
-            reduced = sum_over_edge(_as_array(self.values), pmap, prop, side)
+            reduced = sum_by_edge(_as_array(self.values), pmap, props, side)
         else:
             if side is not None:
                 raise ValueError("side= is only valid on edge outputs.")
-            reduced = PropertyData(pmap, _as_array(self.values)).sum_over(prop)
+            reduced = PropertyData(pmap, _as_array(self.values)).sum_by(*props)
         dims = tuple("group" if d in ("compartment", "edge") else d for d in self.dims)
         if "group" not in dims:
             dims = self.dims[:-1] + ("group",)
         return self._with(values=reduced, dims=dims)
-
-    def total(self) -> Output:
-        """Sum over the aligned (last) axis."""
-        xp = _xp()
-        data = xp.sum(_as_array(self.values), axis=-1)
-        dims = self.dims[:-1]
-        return self._with(values=data, dims=dims)
 
     def partition(self, prop: Property | str) -> dict[Trait, Output]:
         """Split into one Output per trait of ``prop`` (static keys; values traced)."""
@@ -503,7 +579,20 @@ class Output:
         return self._with(values=new_vals, times=new_times, dims=dims)
 
     def at_times(self, ts: Any) -> Output:
-        """Linearly interpolate onto ``ts`` (exact gather when on-grid)."""
+        """Linearly interpolate onto ``ts`` (exact gather when on-grid).
+
+        A time-free output (no ``time`` in ``dims``) raises: it has no series
+        to interpolate, and repeating one value at every requested time would
+        hide a total compared with a series.
+        """
+        if "time" not in self.dims:
+            anchor = _describe_times(self.times)
+            raise ValueError(
+                f"at_times() needs a 'time' axis, but this output has dims {self.dims}: "
+                f"it was reduced over time (anchor {anchor}). Combine it with a series "
+                "first (series / total), read a running total with cumsum(), or give "
+                "an array times with with_values()."
+            )
         xp = _xp()
         targets = np.asarray(ts, dtype=np.float64)
         idx, w = self.times.weights_for(targets)
@@ -606,8 +695,26 @@ class Output:
             out = PropertyData(self.values.pmap, out)
         return self._with(values=out)
 
-    def cumulative(self, *, start: When | None = None, end: When | None = None) -> Output:
-        """Cumulative sum along time.
+    def _save_window(
+        self, start: When | None, end: When | None, *, op: str
+    ) -> tuple[np.ndarray, int, int]:
+        """Concrete save times and the ``[i0, i1]`` indexes of ``start`` and ``end``."""
+        times = self.times._concrete(op=op)
+        n = int(times.size)
+        epoch = self.times.epoch
+        i0 = 0 if start is None else _exact_save_index(times, start, epoch, op=op, bound="start")
+        i1 = n - 1 if end is None else _exact_save_index(times, end, epoch, op=op, bound="end")
+        if i1 < i0:
+            raise ValueError(f"{op} end is before start (save indexes {i0} and {i1}).")
+        return times, i0, i1
+
+    def cumsum(self, *, start: When | None = None, end: When | None = None) -> Output:
+        """Running sum along time, for series that are already amounts per interval.
+
+        Use it on :meth:`integrate_intervals` output, a :meth:`midpoint` series
+        (summer2 parity) or observed counts. A flow *rate* (``FlowMass``) is
+        people per unit time: integrate it with :meth:`cumulative_integral`
+        instead, or ``integrate_intervals().cumsum()``.
 
         With no bounds this is ``cumsum``. ``start`` and ``end`` must be save
         times on this output (summer2 ``request_cumulative_output(start_time=)``
@@ -621,24 +728,49 @@ class Output:
         if start is None and end is None:
             out = xp.cumsum(data, axis=t_ax)
             return self._with(values=_wrap_like(self.values, out))
-        times = self.times._concrete(op="cumulative")
-        n = int(times.size)
-        i0 = (
-            0 if start is None else _exact_save_index(times, start, self.times.epoch, bound="start")
-        )
-        i1 = n - 1 if end is None else _exact_save_index(times, end, self.times.epoch, bound="end")
-        if i1 < i0:
-            raise ValueError(f"cumulative end is before start (save indexes {i0} and {i1}).")
-        data_t = xp.moveaxis(data, t_ax, 0)
-        if int(data_t.shape[0]) != n:
-            raise ValueError(f"Time axis length {data_t.shape[0]} does not match {n} save times.")
+        times, i0, i1 = self._save_window(start, end, op="cumsum")
+        data_t = _time_first(data, t_ax, int(times.size))
         csum = xp.cumsum(data_t, axis=0)
         window = csum if i0 == 0 else csum - csum[i0 - 1]
-        idx = xp.arange(n)
-        mask = (idx >= i0) & (idx <= i1)
-        mask = mask.reshape((n,) + (1,) * (data_t.ndim - 1))
-        out = xp.where(mask, window, xp.zeros_like(window))
-        out = xp.moveaxis(out, 0, t_ax)
+        out = xp.moveaxis(_zero_outside(window, i0, i1), 0, t_ax)
+        return self._with(values=_wrap_like(self.values, out))
+
+    def cumulative_integral(
+        self,
+        *,
+        start: When | None = None,
+        end: When | None = None,
+        method: Literal["trapezoid"] = "trapezoid",
+    ) -> Output:
+        """Running integral over time of a rate, on the same save times.
+
+        ``out[i]`` is the trapezoid integral from ``start`` (default: the first
+        save time) to save time ``i``, so it is 0 at ``start`` and has the same
+        length as this output. On a ``FlowMass`` (people per unit time) it is
+        people, whatever the save spacing. It equals
+        ``integrate_intervals().cumsum()`` with a leading 0.
+
+        ``start`` and ``end`` must be save times; points outside the window are
+        zero, as in :meth:`cumsum`. The time steps come from the concrete save
+        times, so the traced program is one ``cumsum`` and does not grow with
+        trajectory length. See :meth:`integrate_intervals` for the quadrature
+        error; only ``method="trapezoid"`` is supported.
+        """
+        if method != "trapezoid":
+            raise ValueError(
+                f"cumulative_integral supports method='trapezoid' only, got {method!r}."
+            )
+        xp = _xp()
+        t_ax = _time_axis_index(self.dims)
+        times, i0, i1 = self._save_window(start, end, op="cumulative_integral")
+        data_t = _time_first(_as_array(self.values), t_ax, int(times.size))
+        trailing = (1,) * (data_t.ndim - 1)
+        dt = xp.asarray(np.diff(times)).reshape((-1,) + trailing)
+        panels = (data_t[:-1] + data_t[1:]) * (0.5 * dt)
+        zero = xp.zeros((1,) + tuple(panels.shape[1:]), dtype=panels.dtype)
+        running = xp.concatenate([zero, xp.cumsum(panels, axis=0)], axis=0)
+        window = running if i0 == 0 else running - running[i0]
+        out = xp.moveaxis(_zero_outside(window, i0, i1), 0, t_ax)
         return self._with(values=_wrap_like(self.values, out))
 
     def midpoint(self) -> Output:

@@ -4,14 +4,19 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
 
 from summer4.flows.edges import EdgeMap, EdgeRoles
 from summer4.flows.join import (
+    DynamicSplit,
+    NormalizedSplit,
+    _build_dynamic_split,
     _group_weights,
     _property_present,
+    _static_split,
     _validate_split,
     join_with_pairing,
     selector_properties,
@@ -63,7 +68,7 @@ class TransitionEdges:
     dest_idx: NDArray[np.int32]
     weight: NDArray[np.float64]
     scale: NDArray[np.float64]
-    rate: RateOps
+    rate: RateOps[Any]
     absolute: bool
     adjust: tuple[Adjustment, ...]
     adjust_masks: tuple[NDArray[np.bool_] | None, ...]
@@ -71,6 +76,7 @@ class TransitionEdges:
     pair_src_codes: NDArray[np.int32] | None = None
     pair_dest_codes: NDArray[np.int32] | None = None
     pair_n_traits: int | None = None
+    dynamic_split: DynamicSplit | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "src_idx", _freeze_int32(self.src_idx))
@@ -95,7 +101,7 @@ class ExitEdges:
     src_idx: NDArray[np.int32]
     weight: NDArray[np.float64]
     scale: NDArray[np.float64]
-    rate: RateOps
+    rate: RateOps[Any]
     absolute: bool
     adjust: tuple[Adjustment, ...]
     adjust_masks: tuple[NDArray[np.bool_] | None, ...]
@@ -119,11 +125,12 @@ class EntryEdges:
     dest_idx: NDArray[np.int32]
     weight: NDArray[np.float64]
     scale: NDArray[np.float64]
-    rate: RateOps
+    rate: RateOps[Any]
     absolute: bool
     adjust: tuple[Adjustment, ...]
     adjust_masks: tuple[NDArray[np.bool_] | None, ...]
     edge_map: EdgeMap
+    dynamic_split: DynamicSplit | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "dest_idx", _freeze_int32(self.dest_idx))
@@ -322,19 +329,21 @@ def _bind_adjust_masks(
     return tuple(masks)
 
 
-def _sum_over_property_name(expr: RateOps) -> str | None:
+def _sum_over_property_name(expr: RateOps[Any]) -> str | None:
     """Property name for entry-weight grouping, if the rate is trait-aligned."""
     from summer4.flows.rates import BinOp, Capture, Reduce
 
     match expr:
-        case FlowRef(reduce=("sum_over", name)):
+        case FlowRef(reduce=("sum_by", name)):
             return name
-        case Reduce(sum_over=sum_over):
-            return sum_over.name if isinstance(sum_over, Property) else sum_over
+        case Reduce(group_by=None):
+            return None
+        case Reduce(group_by=group_by):
+            return group_by.name if isinstance(group_by, Property) else group_by
         case Capture(inner=inner):
             return _sum_over_property_name(inner)
         case BinOp(left=left, right=right):
-            # Prefer a Reduce / sum_over on either side of a product.
+            # Prefer a Reduce / sum_by on either side of a product.
             return _sum_over_property_name(left) or _sum_over_property_name(right)
         case _:
             custom = getattr(expr, "group_by", None)
@@ -375,9 +384,9 @@ def _side_roles(
 def _entry_indices(
     pmap: PropertyMap,
     dest: Selector,
-    split: dict[str, dict[str, float]] | None,
+    split: NormalizedSplit | None,
     group_by: str | None,
-) -> tuple[NDArray[np.int32], NDArray[np.float64], tuple[Property, ...]]:
+) -> tuple[NDArray[np.int32], NDArray[np.float64], DynamicSplit | None]:
     dest_idx = pmap.select(dest)
     if dest_idx.size == 0:
         raise ValueError("Destination selector matched no compartments.")
@@ -387,21 +396,44 @@ def _entry_indices(
         if prop.name != group_by and _property_present(pmap, dest_idx, col)
     )
     split_n = _validate_split(pmap, dest_idx, dest_only, split)
+    static = _static_split(split_n)
     n = int(dest_idx.size)
+    group = np.zeros(n, dtype=np.int32)
     if group_by is None:
-        weights = _group_weights(pmap, dest_idx, dest_only, split_n)
+        weights = _group_weights(pmap, dest_idx, dest_only, static)
     else:
         prop = pmap.get_property(group_by)
         col = np.asarray(pmap.column(prop)[dest_idx], dtype=np.int32)
         if np.any(col == _NA):
-            raise ValueError(f"Cannot sum_over({prop.name!r}): some dest rows lack that property.")
+            raise ValueError(f"Cannot sum_by({prop.name!r}): some dest rows lack that property.")
         weights = np.empty(n, dtype=np.float64)
         unique, inverse = np.unique(col, return_inverse=True)
+        group = inverse.astype(np.int32, copy=False)
         for group_i in range(int(unique.size)):
             mask = inverse == group_i
             members = dest_idx[mask]
-            weights[mask] = _group_weights(pmap, members, dest_only, split_n)
-    return dest_idx, weights, dest_only
+            weights[mask] = _group_weights(pmap, members, dest_only, static)
+    return dest_idx, weights, _build_dynamic_split(pmap, split_n, dest_idx, group)
+
+
+CHAIN_RATE_PRECEDENCE = -1
+"""Level of a ``TraitChain`` rate expression's adjustment: before every ``Overwrite``.
+
+A numeric pair rate is the edge ``scale``, applied before every adjustment, so
+an expression rate runs first as well.
+"""
+
+
+def _chain_rate_adjustments(pairing: object) -> tuple[Adjustment, ...]:
+    """One ``Multiply`` per ``TraitChain`` pair whose rate is a rate expression."""
+    from summer4.flows.join import TraitChain
+
+    if not isinstance(pairing, TraitChain):
+        return ()
+    return tuple(
+        Multiply(rate, where=where, precedence=CHAIN_RATE_PRECEDENCE)
+        for rate, where in pairing.rate_adjustments()
+    )
 
 
 def actualize(flow: FlowLike, pmap: PropertyMap, *, strict_pairing: bool = True) -> FlowEdges:
@@ -418,7 +450,7 @@ def actualize(flow: FlowLike, pmap: PropertyMap, *, strict_pairing: bool = True)
         src_codes, dest_codes, n_traits = _pairing_codes(
             pmap, flow.pairing, edges.src_idx, edges.dest_idx
         )
-        adjust = canonical_adjustments(flow.adjust)
+        adjust = canonical_adjustments(_chain_rate_adjustments(flow.pairing) + flow.adjust)
         masks = _bind_adjust_masks(
             adjust,
             edges.edge_map,
@@ -441,6 +473,7 @@ def actualize(flow: FlowLike, pmap: PropertyMap, *, strict_pairing: bool = True)
             pair_src_codes=src_codes,
             pair_dest_codes=dest_codes,
             pair_n_traits=n_traits,
+            dynamic_split=edges.dynamic_split,
         )
     if isinstance(flow, ExitFlow):
         src_idx = pmap.select(flow.source)
@@ -463,7 +496,7 @@ def actualize(flow: FlowLike, pmap: PropertyMap, *, strict_pairing: bool = True)
             adjust_masks=masks,
             edge_map=edge_map,
         )
-    dest_idx, weights, _dest_only = _entry_indices(
+    dest_idx, weights, dynamic_split = _entry_indices(
         pmap, flow.dest, flow.split, group_by=_sum_over_property_name(flow.rate)
     )
     roles = _side_roles(pmap, dest_idx, selector_values(flow.dest), source=False)
@@ -481,13 +514,28 @@ def actualize(flow: FlowLike, pmap: PropertyMap, *, strict_pairing: bool = True)
         adjust=adjust,
         adjust_masks=masks,
         edge_map=edge_map,
+        dynamic_split=dynamic_split,
     )
+
+
+def split_roots(flow: FlowEdges) -> tuple[RateOps[Any], ...]:
+    """Rate-valued split proportions of ``flow`` (empty for a static or no split)."""
+    dyn = getattr(flow, "dynamic_split", None)
+    return dyn.roots() if dyn is not None else ()
+
+
+def flow_rate_refs(flow: FlowEdges) -> set[str]:
+    """Flow names ``flow`` reads via ``FlowRef``: rate, adjustments and split proportions."""
+    names = _flow_rate_refs(flow.rate, flow.adjust)
+    for root in split_roots(flow):
+        names |= _flow_rate_refs(root, ())
+    return names
 
 
 def topo_sort(flows: Sequence[FlowEdges]) -> list[FlowEdges]:
     """Return flows in an order that satisfies :class:`FlowRef` dependencies."""
     by_name = {flow.name: flow for flow in flows}
-    pending = {flow.name: _flow_rate_refs(flow.rate, flow.adjust) for flow in flows}
+    pending = {flow.name: flow_rate_refs(flow) for flow in flows}
     for name, deps in pending.items():
         unknown = deps - by_name.keys()
         if unknown:

@@ -16,6 +16,7 @@ from summer4 import (
     Compartments,
     FlowModel,
     OutputSet,
+    Params,
     Property,
     PropertyData,
     PropertyMap,
@@ -24,7 +25,7 @@ from summer4 import (
     Target,
     TargetSet,
     TransitionFlow,
-    derived_refs,
+    field_refs,
 )
 from summer4.epi.calibration import (
     BayesianModel,
@@ -46,7 +47,7 @@ class _Rates(NamedTuple):
 def _build() -> tuple[BayesianModel, Target, Compartments]:
     state = Property("state", ("S", "I", "R"))
     pmap = PropertyMap.from_property(state)
-    refs = derived_refs(_Rates)
+    refs = field_refs(Params(), _Rates)
     model = FlowModel(pmap)
     model.add_flow(TransitionFlow("infection", state["S"], state["I"], refs.infection))
     model.add_flow(TransitionFlow("recovery", state["I"], state["R"], refs.recovery))
@@ -97,7 +98,7 @@ def setup() -> dict[str, Any]:
         stop=lambda row: (True, "enough") if row["samples"] >= 30 else None,
     )
     projection = OutputSet()
-    projection["infectious"] = qty.total()
+    projection["infectious"] = qty.sum_by()
     scenarios = {
         "baseline": Scenario(outputs=projection),
         "faster recovery": Scenario(params={"recovery": 0.3}, outputs=projection),

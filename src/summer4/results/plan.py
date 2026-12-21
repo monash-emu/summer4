@@ -3,43 +3,100 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal
+from typing import Any, ClassVar, Literal
 
 import numpy as np
 from numpy.typing import NDArray
 
+from summer4.flows._stage_markers import Post
+from summer4.flows.rates import RateOps, _flow_refs, _rate_bytes
 from summer4.properties import Property
 from summer4.selectors import Selector
-
-if TYPE_CHECKING:
-    from summer4.results.outputset import OutputExpr
+from summer4.time import CalendarRule, ReduceHow, ReduceHowArg, TimeGrouping, When
 
 type Side = Literal["source", "dest"]
-type Quantity = Compartments | FlowMass | ComputedValue | SaveFn | GroupedOutput
+type Quantity = Compartments | FlowMass | SavedExpr | GroupedOutput
 
 
-class _OutputExprChain:
+class _PostOpChain:
     """Record post-ops on a save spec for :class:`~summer4.results.outputset.OutputSet`.
 
-    ``Compartments().total()`` does not reduce at save time. The save is the
+    ``Compartments().sum_by()`` does not reduce at save time. The save is the
     quantity; :meth:`~summer4.results.outputset.OutputSet.evaluate` applies the
-    chain. Arithmetic on the returned expression is the same idea.
+    chain. Each method wraps the spec as a :class:`~summer4.results.expr.Saved`
+    leaf and calls the same method on it, so the result is a post-stage
+    :class:`~summer4.flows.rates.RateOps` expression. The operators (``2 * FlowMass("inf")``)
+    and NumPy ufuncs (``np.exp(FlowMass("inf"))``) do the same: they build post nodes.
+    Comparisons are not defined, so a save spec keeps its dataclass equality and hash.
     """
 
     __slots__ = ()
 
-    def _as_output_expr(self) -> OutputExpr:
-        from summer4.results.outputset import OutputExpr
+    # Ahead of ndarray's own operators, as on RateOps.
+    __array_priority__: ClassVar[int] = 1000
 
-        return OutputExpr.leaf(self)
+    def _saved(self) -> RateOps[Post]:
+        from summer4.results.expr import Saved
 
-    def select(self, sel: Selector | np.ndarray) -> OutputExpr:
-        return self._as_output_expr().select(sel)
+        if not isinstance(self, (Compartments, FlowMass, SavedExpr, GroupedOutput)):
+            raise TypeError(f"{type(self).__name__} is not a save spec.")
+        return Saved(self)
 
-    def total(self) -> OutputExpr:
-        return self._as_output_expr().total()
+    def __add__(self, other: Any) -> RateOps[Post]:
+        return self._saved().__add__(other)
+
+    def __radd__(self, other: Any) -> RateOps[Post]:
+        return self._saved().__radd__(other)
+
+    def __sub__(self, other: Any) -> RateOps[Post]:
+        return self._saved().__sub__(other)
+
+    def __rsub__(self, other: Any) -> RateOps[Post]:
+        return self._saved().__rsub__(other)
+
+    def __mul__(self, other: Any) -> RateOps[Post]:
+        return self._saved().__mul__(other)
+
+    def __rmul__(self, other: Any) -> RateOps[Post]:
+        return self._saved().__rmul__(other)
+
+    def __truediv__(self, other: Any) -> RateOps[Post]:
+        return self._saved().__truediv__(other)
+
+    def __rtruediv__(self, other: Any) -> RateOps[Post]:
+        return self._saved().__rtruediv__(other)
+
+    def __pow__(self, other: Any) -> RateOps[Post]:
+        return self._saved().__pow__(other)
+
+    def __rpow__(self, other: Any) -> RateOps[Post]:
+        return self._saved().__rpow__(other)
+
+    def __neg__(self) -> RateOps[Post]:
+        return self._saved().__neg__()
+
+    def __abs__(self) -> RateOps[Post]:
+        return self._saved().__abs__()
+
+    def __array_ufunc__(self, ufunc: Any, method: str, *inputs: Any, **kwargs: Any) -> Any:
+        return self._saved().__array_ufunc__(ufunc, method, *inputs, **kwargs)
+
+    def __array_function__(
+        self,
+        func: Any,
+        types: Any,
+        args: tuple[Any, ...],
+        kwargs: Mapping[str, Any],
+    ) -> Any:
+        return self._saved().__array_function__(func, types, args, kwargs)
+
+    def select(self, sel: Selector | np.ndarray) -> RateOps[Post]:
+        return self._saved().select(sel)
+
+    def sum_by(self, *props: Property | str, side: Side | None = None) -> RateOps[Post]:
+        return self._saved().sum_by(*props, side=side)
 
     def rolling(
         self,
@@ -48,35 +105,70 @@ class _OutputExprChain:
         how: Any = "mean",
         center: bool = False,
         min_periods: int | None = None,
-    ) -> OutputExpr:
-        return self._as_output_expr().rolling(
-            window, how=how, center=center, min_periods=min_periods
-        )
+    ) -> RateOps[Post]:
+        return self._saved().rolling(window, how=how, center=center, min_periods=min_periods)
 
-    def cumulative(self, *, start: Any = None, end: Any = None) -> OutputExpr:
-        return self._as_output_expr().cumulative(start=start, end=end)
+    def cumsum(self, *, start: Any = None, end: Any = None) -> RateOps[Post]:
+        return self._saved().cumsum(start=start, end=end)
 
-    def midpoint(self) -> OutputExpr:
-        return self._as_output_expr().midpoint()
+    def cumulative_integral(
+        self, *, start: Any = None, end: Any = None, method: Literal["trapezoid"] = "trapezoid"
+    ) -> RateOps[Post]:
+        return self._saved().cumulative_integral(start=start, end=end, method=method)
+
+    def midpoint(self) -> RateOps[Post]:
+        return self._saved().midpoint()
 
     def integrate_intervals(
         self, method: Literal["trapezoid", "simpson"] = "trapezoid"
-    ) -> OutputExpr:
-        return self._as_output_expr().integrate_intervals(method)
+    ) -> RateOps[Post]:
+        return self._saved().integrate_intervals(method)
 
-    def integrate(self, method: Literal["trapezoid", "simpson"] = "trapezoid") -> OutputExpr:
-        return self._as_output_expr().integrate(method)
+    def integrate(self, method: Literal["trapezoid", "simpson"] = "trapezoid") -> RateOps[Post]:
+        return self._saved().integrate(method)
 
-    def at_times(self, ts: Any) -> OutputExpr:
-        return self._as_output_expr().at_times(ts)
+    def between(self, t0: When, t1: When) -> RateOps[Post]:
+        return self._saved().between(t0, t1)
+
+    def reduce_by(self, grouping: TimeGrouping, how: ReduceHowArg = ReduceHow.SUM) -> RateOps[Post]:
+        return self._saved().reduce_by(grouping, how)
+
+    def resample(self, rule: CalendarRule, how: ReduceHowArg = ReduceHow.SUM) -> RateOps[Post]:
+        return self._saved().resample(rule, how)
+
+    def at(self, when: Any) -> RateOps[Post]:
+        return self._saved().at(when)
+
+    def at_times(self, ts: Any) -> RateOps[Post]:
+        return self._saved().at_times(ts)
+
+    def array(self) -> RateOps[Post]:
+        return self._saved().array()
+
+    def scalar(self) -> RateOps[Post]:
+        return self._saved().scalar()
+
+    def with_values(self, values: object) -> RateOps[Post]:
+        return self._saved().with_values(values)
 
 
-@dataclass(frozen=True, slots=True)
-class Compartments(_OutputExprChain):
-    """Save compartment densities (optionally filtered / reduced at save time)."""
+@dataclass(frozen=True, slots=True, init=False)
+class Compartments(_PostOpChain):
+    """Save compartment densities (optionally filtered / reduced at save time).
+
+    ``group_by=age`` saves one value per age instead of every compartment.
+    """
 
     where: Selector | None = None
-    sum_over: Property | None = None
+    group_by: Property | None = None
+
+    def __init__(
+        self,
+        where: Selector | None = None,
+        group_by: Property | None = None,
+    ) -> None:
+        object.__setattr__(self, "where", where)
+        object.__setattr__(self, "group_by", group_by)
 
 
 def flow_names(flow: str | tuple[str, ...]) -> tuple[str, ...]:
@@ -89,39 +181,40 @@ def flow_names(flow: str | tuple[str, ...]) -> tuple[str, ...]:
     return names
 
 
-@dataclass(frozen=True, slots=True)
-class FlowMass(_OutputExprChain):
+@dataclass(frozen=True, slots=True, init=False)
+class FlowMass(_PostOpChain):
     """Per-edge mass. Reduce *here* so the buffer is ``(n_saves, n_kept)``.
 
     ``flow`` is one name or several. Several flows are summed at each save
-    after the same ``where`` / ``sum_over``. They must share those selected
+    after the same ``where`` / ``group_by``. They must share those selected
     dims (the same :class:`~summer4.propertymap.PropertyMap`); otherwise
     evaluation raises and names the flows.
 
-    A 200k-edge flow over 3650 days is ~5.8 GB dense and ~470 kB when summed
-    over age. Post-hoc edge queries use ``Output.sum_over(..., side=)``,
-    ``integrate_intervals``, and ``integrate``.
+    ``group_by=(age, "source")`` saves one value per source age instead of every
+    edge. A 200k-edge flow over 3650
+    days is ~5.8 GB dense and ~470 kB grouped by age. Post-hoc edge queries use
+    ``Output.sum_by(..., side=)``, ``integrate_intervals``, and ``integrate``.
     """
 
     flow: str | tuple[str, ...]
     where: Selector | NDArray[np.bool_] | None = None
-    sum_over: tuple[Property, Side] | None = None
+    group_by: tuple[Property, Side] | None = None
 
-    def __post_init__(self) -> None:
-        names = flow_names(self.flow)
+    def __init__(
+        self,
+        flow: str | tuple[str, ...],
+        where: Selector | NDArray[np.bool_] | None = None,
+        group_by: tuple[Property, Side] | None = None,
+    ) -> None:
+        names = flow_names(flow)
         stored: str | tuple[str, ...] = names[0] if len(names) == 1 else names
         object.__setattr__(self, "flow", stored)
+        object.__setattr__(self, "where", where)
+        object.__setattr__(self, "group_by", group_by)
 
 
 @dataclass(frozen=True, slots=True)
-class ComputedValue(_OutputExprChain):
-    """Capture a path from the derived-param struct produced by ``derived_fn``."""
-
-    path: tuple[str, ...]
-
-
-@dataclass(frozen=True, slots=True)
-class GroupedOutput(_OutputExprChain):
+class GroupedOutput(_PostOpChain):
     """Save a :class:`~summer4.flows.rates.Capture`d :class:`GroupedRate` by name.
 
     The resulting output is a :class:`~summer4.jax.propertydata.PropertyData`
@@ -132,16 +225,47 @@ class GroupedOutput(_OutputExprChain):
     name: str
 
 
-@dataclass(frozen=True, slots=True)
-class SaveFn(_OutputExprChain):
-    """Escape hatch: ``fn(ctx: SaveContext) -> array``.
+@dataclass(frozen=True, slots=True, eq=False, init=False)
+class SavedExpr(_PostOpChain):
+    """Save the value of a rate expression at every save time.
 
-    ``fn`` hashes by identity, so a lambda defined inside a loop retraces every
-    call (same trap as ``derived_fn`` / ``Transform.fn``).
+    ``expr`` is any rate expression: ``Param("b") * exp(Time())``, a
+    ``ForceOfInfection``, ``FlowRef("f").sum_by()``. It is evaluated during the
+    solve, at the save time and state, with the same hoisted values and per-call
+    memo as the vector field. A scalar value saves one series. A value grouped by
+    a property (a :class:`~summer4.flows.compiled.GroupedRate`) saves one series
+    per trait of ``over``; ``over`` is inferred when the solve's save plan is
+    expanded, and can be given. A per-compartment or per-edge value raises: save
+    those with :class:`Compartments` or :class:`FlowMass`.
+
+    You rarely build one yourself: ``outputs[name] = expr`` in an
+    :class:`~summer4.results.outputset.OutputSet` does it for any expression that
+    depends on time, state or flows.
     """
 
-    fn: Callable[[Any], Any]
-    reads: frozenset[str] = field(default_factory=frozenset)
+    expr: RateOps[Any]
+    over: Property | None = None
+    _digest: bytes = field(default=b"", repr=False, compare=False)
+
+    def __init__(self, expr: RateOps[Any], over: Property | None = None) -> None:
+        if not isinstance(expr, RateOps):
+            raise TypeError(f"SavedExpr needs a rate expression, got {type(expr).__name__}.")
+        if over is not None and not isinstance(over, Property):
+            raise TypeError(f"over must be a Property, got {type(over).__name__}.")
+        object.__setattr__(self, "expr", expr)
+        object.__setattr__(self, "over", over)
+        body = _rate_bytes(expr) + b"|over:"
+        if over is not None:
+            body += over.name.encode() + repr(over.traits).encode()
+        object.__setattr__(self, "_digest", hashlib.blake2b(body, digest_size=16).digest())
+
+    def __hash__(self) -> int:
+        return hash(self._digest)
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, SavedExpr):
+            return NotImplemented
+        return self._digest == other._digest
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,17 +278,15 @@ class SaveRequest:
 
 def _quantity_bytes(what: Quantity) -> bytes:
     match what:
-        case Compartments(where=where, sum_over=sum_over):
-            return b"comp" + repr(where).encode() + repr(sum_over).encode()
-        case FlowMass(flow=flow, where=where, sum_over=sum_over):
+        case Compartments(where=where, group_by=group_by):
+            return b"comp" + repr(where).encode() + repr(group_by).encode()
+        case FlowMass(flow=flow, where=where, group_by=group_by):
             names = b"\0".join(name.encode() for name in flow_names(flow))
-            return b"flow" + names + repr(where).encode() + repr(sum_over).encode()
-        case ComputedValue(path=path):
-            return b"cv" + repr(path).encode()
+            return b"flow" + names + repr(where).encode() + repr(group_by).encode()
         case GroupedOutput(name=name):
             return b"grouped" + name.encode()
-        case SaveFn(fn=fn, reads=reads):
-            return b"fn" + str(id(fn)).encode() + repr(sorted(reads)).encode()
+        case SavedExpr():
+            return b"expr" + what._digest
         case _:
             raise TypeError(f"Unknown quantity {type(what).__name__}.")
 
@@ -199,7 +321,7 @@ class SavePlan:
 
     An empty :attr:`requests` mapping is the ``EVERYTHING`` sentinel:
     :meth:`CompiledModel.expand` fills compartments, every flow, and every
-    computed path. There is exactly one code path below ``expand``.
+    captured grouped rate. There is exactly one code path below ``expand``.
     """
 
     requests: Mapping[str, SaveRequest] = field(default_factory=dict)
@@ -224,14 +346,14 @@ class SavePlan:
         return self._digest == other._digest
 
     def flow_reads(self) -> frozenset[str]:
-        """Return flow names this plan materialises (directly or via SaveFn.reads)."""
+        """Return flow names this plan materialises (directly, or read by a saved expression)."""
         names: set[str] = set()
         for req in self.requests.values():
             match req.what:
                 case FlowMass(flow=flow):
                     names.update(flow_names(flow))
-                case SaveFn(reads=reads):
-                    names |= set(reads)
+                case SavedExpr(expr=expr):
+                    names |= _flow_refs(expr)
                 case _:
                     pass
         return frozenset(names)

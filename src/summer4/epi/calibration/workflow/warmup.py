@@ -10,6 +10,13 @@ windows; positions carry over). numpyro cannot re-warm one ``MCMC`` object, and
 a new warmup length recompiles regardless, hence the factory. The passing
 round's ``MCMC`` is left warmed up, so :func:`sample_until` continues from it
 with no further warmup.
+
+The factory may also take the starting metric: ``make_mcmc(n,
+inverse_mass_matrix=M)`` builds its kernel with ``NUTS(...,
+inverse_mass_matrix=M)``. :func:`warmup_until` calls it that way only when it
+has a metric to hand over (``inverse_mass_matrix=`` given, or
+``carry_metric=True`` after the first round), so one-argument factories keep
+working.
 """
 
 from __future__ import annotations
@@ -34,13 +41,18 @@ WarmupCheck = Callable[[Mapping[str, Any]], Sequence[str]]
 """Called with the latest :attr:`WarmupRun.progress` row; returns the names of
 failed criteria (empty means the warmup is good)."""
 
+OnRound = Callable[[Mapping[str, Any]], None]
+"""Called with each :attr:`WarmupRun.progress` row as soon as its round ends."""
+
 
 @dataclass(frozen=True, slots=True)
 class WarmupRule:
     """NUTS-oriented warmup check (``None`` disables a criterion).
 
     Every statistic comes from the **second half** of the round's warmup draws,
-    where step size and mass matrix have mostly settled. A criterion with no
+    where step size and mass matrix have mostly settled. The HMC statistics (step
+    size aside) leave out the draw right after each of numpyro's step-size restarts
+    (see ``skip_after_reset`` of :func:`warmup_until`). A criterion with no
     data for the kernel (step size, acceptance, divergences and tree depth
     exist only for HMC/NUTS) is skipped, so other kernels are checked on R-hat
     alone.
@@ -140,6 +152,16 @@ def _tail_rhat(tail: Mapping[str, np.ndarray]) -> float:
     return worst
 
 
+def _adapted_metric(state: Any, num_chains: int) -> Any:
+    """The adapted inverse mass matrix of ``state``, averaged over chains."""
+    from jax import tree_util
+
+    metric = state.adapt_state.inverse_mass_matrix
+    if int(num_chains) <= 1:
+        return tree_util.tree_map(np.asarray, metric)
+    return tree_util.tree_map(lambda m: np.mean(np.asarray(m), axis=0), metric)
+
+
 def _hmc_settings(sampler: Any) -> tuple[float | None, int | None]:
     # numpyro exposes no public accessor for these kernel settings.
     target = getattr(sampler, "_target_accept_prob", None)
@@ -152,22 +174,46 @@ def _hmc_settings(sampler: Any) -> tuple[float | None, int | None]:
     )
 
 
+def _reset_draws(num_warmup: int, skip: int) -> np.ndarray:
+    """Warmup draws taken just after numpyro restarts its step-size search.
+
+    numpyro's NUTS warmup ends each middle adaptation window by installing the new
+    mass matrix and restarting dual averaging from ten times a freshly found step
+    size; the next draw, and the very first draws, routinely diverge in every chain
+    whatever the posterior. Returns the ``skip`` draws from the one after each
+    restart (including the one at the start of warmup), as sorted indices.
+    """
+    if skip <= 0:
+        return np.zeros(0, dtype=int)
+    from numpyro.infer.hmc_util import build_adaptation_schedule  # type: ignore[import-untyped]
+
+    windows = build_adaptation_schedule(int(num_warmup))
+    starts = [0] + [int(end) + 1 for _, end in windows[1:-1]]
+    idx = {s + 1 + k for s in starts for k in range(int(skip))}
+    return np.array(sorted(i for i in idx if i < int(num_warmup)), dtype=int)
+
+
 def warmup_until(
-    make_mcmc: Callable[[int], Any],
+    make_mcmc: Callable[..., Any],
     num_warmup: int,
     check: WarmupCheck | None = None,
     *,
     init_params: Mapping[str, Any] | None = None,
+    inverse_mass_matrix: Any = None,
+    carry_metric: bool = False,
+    on_round: OnRound | None = None,
+    abort: Callable[[Mapping[str, Any]], bool] | None = None,
     seed: int = 0,
     growth: float = 2.0,
     max_warmup: int = 4000,
+    skip_after_reset: int = 1,
     warn: bool = True,
 ) -> WarmupRun:
     """Warm up in rounds of growing length until ``check`` passes.
 
     ``make_mcmc(n)`` builds the caller's ``numpyro.infer.MCMC`` with
     ``num_warmup=n``, for example
-    ``lambda n: MCMC(NUTS(bm.numpyro_model()), num_warmup=n, num_samples=200, num_chains=4)``.
+    ``lambda n: MCMC(NUTS(post.numpyro_model()), num_warmup=n, num_samples=200, num_chains=4)``.
     Round one uses ``num_warmup``. After each round the warmup draws are checked
     (default :class:`WarmupRule`); on a failure the length is multiplied by
     ``growth`` and a fresh ``MCMC`` warms up again, each chain starting from where
@@ -177,12 +223,39 @@ def warmup_until(
 
     ``check`` is any callable returning the names of failed criteria. Afterwards
     call ``sample_until(warm.mcmc, stop)`` without ``init_params``.
+
+    ``inverse_mass_matrix`` is the first round's starting metric (for example
+    ``wf.laplace_metric(post, z).inverse_mass_matrix(dense=True)``), and
+    ``carry_metric=True`` starts each later round from the previous round's
+    adapted metric (averaged over chains) instead of the factory's default.
+    Either makes :func:`warmup_until` call ``make_mcmc(n,
+    inverse_mass_matrix=M)``. ``on_round(row)`` is called as each round ends,
+    for logging a long warm-up. ``abort(row)`` returning ``True`` after a
+    failed round ends the warm-up there, unconverged (reason ``"aborted"``),
+    instead of doubling: for example when trajectories are stuck at
+    ``max_tree_depth`` and a longer round would only cost more. Rows record
+    ``grad_evals``, the leapfrog steps (gradient evaluations) of the whole round
+    summed over chains.
+
+    ``skip_after_reset`` draws per chain after each of numpyro's step-size restarts are
+    left out of the HMC statistics (``accept_mean``, ``divergence_frac``,
+    ``treedepth_frac``). At the end of each adaptation window numpyro installs the new
+    mass matrix and restarts its step-size search from ten times a fresh guess, so the
+    next draw diverges in every chain on almost any posterior; the window boundaries
+    put at least one such draw in the checked half of every round (one in 75 checked
+    draws for ``num_warmup=150``, over a 1% divergence limit on its own). Those draws
+    are discarded warmup and do not affect the step size used for sampling.
+    ``reset_divergences`` counts the divergences left out (summed over chains);
+    ``skip_after_reset=0`` checks every draw. Kernels that do not adapt their step size
+    have no restarts and nothing is left out.
     """
     from jax import random
     from numpyro.infer import HMC  # type: ignore[import-untyped]
 
     _require_numpyro()
     n = int(num_warmup)
+    if int(skip_after_reset) < 0:
+        raise ValueError(f"warmup_until needs skip_after_reset >= 0, got {skip_after_reset}.")
     if n < 1:
         raise ValueError(f"warmup_until needs num_warmup >= 1, got {n}.")
     if float(growth) <= 1.0:
@@ -192,8 +265,9 @@ def warmup_until(
     key = random.PRNGKey(int(seed))
     start = time.perf_counter()
 
+    metric = inverse_mass_matrix
     while True:
-        mcmc = make_mcmc(n)
+        mcmc = make_mcmc(n) if metric is None else make_mcmc(n, inverse_mass_matrix=metric)
         if int(mcmc.num_warmup) != n or mcmc.post_warmup_state is not None:
             raise ValueError(
                 f"make_mcmc({n}) must return a fresh MCMC with num_warmup={n}; got "
@@ -219,14 +293,21 @@ def warmup_until(
             "accept_mean": None,
             "target_accept_prob": target,
             "divergence_frac": None,
+            "reset_divergences": None,
             "treedepth_frac": None,
+            "grad_evals": None,
         }
         state: Any = mcmc.post_warmup_state
         if hmc:
-            extra = {
-                k: np.asarray(v)[:, half:]
-                for k, v in mcmc.get_extra_fields(group_by_chain=True).items()
+            whole = {
+                k: np.asarray(v) for k, v in mcmc.get_extra_fields(group_by_chain=True).items()
             }
+            adapts_step = bool(getattr(mcmc.sampler, "_adapt_step_size", True))
+            skipped = _reset_draws(n, int(skip_after_reset) if adapts_step else 0)
+            skipped = skipped[skipped >= half]
+            keep = np.ones(n - half, dtype=bool)
+            keep[skipped - half] = False
+            extra = {k: v[:, half:][:, keep] for k, v in whole.items()}
             step = np.atleast_1d(np.asarray(state.adapt_state.step_size))
             row.update(
                 step_size_min=float(step.min()),
@@ -234,18 +315,25 @@ def warmup_until(
                 step_size_ratio=float(step.max() / step.min()),
                 accept_mean=float(np.mean(extra["accept_prob"])),
                 divergence_frac=float(np.mean(extra["diverging"])),
+                reset_divergences=int(np.sum(np.asarray(whole["diverging"])[:, skipped])),
                 treedepth_frac=(
                     None if depth is None else float(np.mean(extra["num_steps"] >= 2**depth - 1))
                 ),
+                grad_evals=int(np.sum(whole["num_steps"])),
             )
         row["seconds"] = time.perf_counter() - start
         failed = tuple(rule(dict(row)))
         row["failed"] = ", ".join(failed) if failed else None
         run._rows.append(row)
         run.mcmc, run.samples = mcmc, draws
+        if on_round is not None:
+            on_round(dict(row))
 
         if not failed:
             run.converged, run.reason = True, "passed"
+            break
+        if abort is not None and abort(dict(row)):
+            run.converged, run.reason = False, "aborted"
             break
         grown = int(math.ceil(n * float(growth)))
         if grown > int(max_warmup):
@@ -253,11 +341,13 @@ def warmup_until(
             break
         if hmc:
             init_params = {k: np.asarray(v) for k, v in state.z.items()}
+            if carry_metric:
+                metric = _adapted_metric(state, int(mcmc.num_chains))
         n = grown
 
     if warn and not run.converged:
         warnings.warn(
-            f"Warmup did not pass its check within max_warmup={max_warmup} "
+            f"Warmup did not pass its check (reason={run.reason!r}, max_warmup={max_warmup}, "
             f"(last round num_warmup={run.num_warmup}, failed: {run._rows[-1]['failed']}).",
             RuntimeWarning,
             skip_file_prefixes=(_PACKAGE_DIR,),
@@ -266,6 +356,7 @@ def warmup_until(
 
 
 __all__ = [
+    "OnRound",
     "WarmupCheck",
     "WarmupRule",
     "WarmupRun",

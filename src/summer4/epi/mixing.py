@@ -43,7 +43,7 @@ class MixingMatrix:
     """
 
     prop: Property
-    matrix: RateOps
+    matrix: RateOps[Any]
     normalize: MixingNormalize = MixingNormalize.ROWS
     check_reciprocal: bool = False
     _static: NDArray[np.float64] | None = None
@@ -73,7 +73,7 @@ class MixingMatrix:
                     )
                 arr = arr / row_sums
             static = np.ascontiguousarray(arr)
-            rate: RateOps = ArrayConst(static)
+            rate: RateOps[Any] = ArrayConst(static)
         elif isinstance(matrix, RateOps):
             rate = matrix
         else:
