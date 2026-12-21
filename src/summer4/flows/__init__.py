@@ -62,10 +62,21 @@ from summer4.flows.rates import (
     sqrt,
     tanh,
 )
-from summer4.flows.stages import Prepared, build_hoist_table, rate_stage
+from summer4.flows.stages import (
+    Post,
+    Prepared,
+    Run,
+    Step,
+    build_hoist_table,
+    join_stages,
+    rate_stage,
+)
 from summer4.flows.types import EntryFlow, ExitFlow, TransitionFlow
 
 __all__ = [
+    "Post",
+    "Run",
+    "Step",
     "BinOp",
     "CompiledModel",
     "Const",
@@ -118,6 +129,7 @@ __all__ = [
     "exp",
     "floor",
     "identity_join",
+    "join_stages",
     "log",
     "maximum",
     "minimum",

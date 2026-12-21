@@ -31,6 +31,7 @@ from summer4 import (
     TransitionFlow,
     defer,
 )
+from summer4.flows.rates import _rate_bytes
 
 STATE = Property("state", ("S", "I", "R"))
 AGE = Property("age", ("young", "old"))
@@ -81,7 +82,8 @@ def _by_hand(build: Any) -> Any:
 def test_compartments_request_is_select_then_sum() -> None:
     outputs = OutputSet()
     expr = outputs.compartments("infectious", STATE["I"] & AGE["old"])
-    assert expr == Compartments().select(STATE["I"] & AGE["old"]).sum_by()
+    # PostOp equality is identity (step 38), so compare the stable digests of the two nodes.
+    assert _rate_bytes(expr) == _rate_bytes(Compartments().select(STATE["I"] & AGE["old"]).sum_by())
     named = _solve(outputs)
 
     def build(o: OutputSet) -> None:

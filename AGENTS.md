@@ -228,6 +228,7 @@ documentation style (see `docs/summer2/`).
 Bug-fix branches need regression tests. Add or update a notebook only when the fix changes documented user-facing behaviour.
 
 Docs-only and chore branches do not need notebooks.
+A branch whose base is an `integrate/` branch needs tests and a plan but no notebook, because the integration branch's own PR into `main` carries the notebook.
 
 ## Required checks
 

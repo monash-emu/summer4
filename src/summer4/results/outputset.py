@@ -19,17 +19,25 @@ from __future__ import annotations
 import itertools
 import string
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
-from typing import Any, ClassVar, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
-from summer4.flows.rates import RateOps
-from summer4.jax.propertydata import PropertyData
+from summer4.flows._stage_markers import Post
+from summer4.flows.rates import BinOp, Defer, Item, RateOps, UnaryOp, rate_children
 from summer4.properties import Property, Trait
+from summer4.results.expr import (
+    _SAVE_SPECS,
+    OutputRef,
+    PostOp,
+    PostValue,
+    Saved,
+    _is_numeric,
+    eval_post,
+    node_stage,
+)
 from summer4.results.output import Output
 from summer4.results.plan import (
     Compartments,
     FlowMass,
-    GroupedOutput,
     Quantity,
     SavedExpr,
     SavePlan,
@@ -38,286 +46,48 @@ from summer4.results.plan import (
 from summer4.results.result import Result
 from summer4.selectors import Dest, Selector, Source
 
-_LEAF_TYPES = (Compartments, FlowMass, SavedExpr, GroupedOutput)
-_CALLS = frozenset(
-    {
-        "select",
-        "sum_by",
-        "rolling",
-        "cumsum",
-        "cumulative_integral",
-        "midpoint",
-        "integrate_intervals",
-        "integrate",
-        "at",
-        "at_times",
-    }
-)
-type _Kind = Literal[
-    "leaf",
-    "ref",
-    "const",
-    "param",
-    "unary",
-    "binary",
-    "call",
-    "defer",
-    "array",
-    "scalar",
-    "with_values",
-]
+if TYPE_CHECKING:
+    from summer4.flows.stages import Stage
 
 
-def _is_numeric(value: object) -> bool:
-    import numpy as np
-
-    if isinstance(value, (bool, int, float, np.generic, np.ndarray)):
-        return True
-    module = type(value).__module__
-    return module.startswith("jax") or module.startswith("jaxlib")
-
-
-@dataclass(frozen=True, slots=True)
-class OutputExpr:
-    """One node of an :class:`OutputSet` expression."""
-
-    kind: _Kind
-    quantity: Quantity | None = None
-    name: str | None = None
-    value: Any = None
-    param: Any = None
-    op: str | None = None
-    method: str | None = None
-    args: tuple[Any, ...] = ()
-    kwargs: tuple[tuple[str, Any], ...] = ()
-    kids: tuple[OutputExpr, ...] = ()
-
-    @staticmethod
-    def leaf(quantity: object) -> OutputExpr:
-        if not isinstance(quantity, _LEAF_TYPES):
-            raise TypeError(f"An output leaf must be a save spec, got {type(quantity).__name__}.")
-        return OutputExpr(kind="leaf", quantity=quantity)
-
-    @staticmethod
-    def ref(name: str) -> OutputExpr:
-        if not isinstance(name, str) or not name:
-            raise ValueError(f"Output name must be a non-empty string, got {name!r}.")
-        return OutputExpr(kind="ref", name=name)
-
-    def _call(self, method: str, /, *args: Any, **kwargs: Any) -> OutputExpr:
-        if method not in _CALLS:
-            raise AttributeError(method)
-        return OutputExpr(
-            kind="call",
-            method=method,
-            args=args,
-            kwargs=tuple(kwargs.items()),
-            kids=(self,),
-        )
-
-    def select(self, sel: Any) -> OutputExpr:
-        return self._call("select", sel)
-
-    def sum_by(self, *props: Any, side: Any = None) -> OutputExpr:
-        """Sum across the strata, keeping time and ``props``; see :meth:`Output.sum_by`."""
-        if side is None:
-            return self._call("sum_by", *props)
-        return self._call("sum_by", *props, side=side)
-
-    def rolling(
-        self,
-        window: int,
-        *,
-        how: Any = "mean",
-        center: bool = False,
-        min_periods: int | None = None,
-    ) -> OutputExpr:
-        return self._call("rolling", window, how=how, center=center, min_periods=min_periods)
-
-    def cumsum(self, *, start: Any = None, end: Any = None) -> OutputExpr:
-        """Running sum of amounts per interval; see :meth:`Output.cumsum`."""
-        return self._call("cumsum", start=start, end=end)
-
-    def cumulative_integral(
-        self, *, start: Any = None, end: Any = None, method: Literal["trapezoid"] = "trapezoid"
-    ) -> OutputExpr:
-        """Running integral of a rate; see :meth:`Output.cumulative_integral`."""
-        return self._call("cumulative_integral", start=start, end=end, method=method)
-
-    def midpoint(self) -> OutputExpr:
-        return self._call("midpoint")
-
-    def integrate_intervals(
-        self, method: Literal["trapezoid", "simpson"] = "trapezoid"
-    ) -> OutputExpr:
-        return self._call("integrate_intervals", method)
-
-    def integrate(self, method: Literal["trapezoid", "simpson"] = "trapezoid") -> OutputExpr:
-        return self._call("integrate", method)
-
-    def at(self, when: Any) -> OutputExpr:
-        """Value at the save time nearest ``when``; drops ``time``. See :meth:`Output.at`."""
-        return self._call("at", when)
-
-    def at_times(self, ts: Any) -> OutputExpr:
-        return self._call("at_times", ts)
-
-    def array(self) -> OutputExpr:
-        """The evaluated values as a plain array; see :meth:`Output.array`.
-
-        The node evaluates to an array, not an ``Output``. It combines with
-        numbers, other arrays, ``Param`` expressions, NumPy ufuncs and
-        ``defer``; :meth:`with_values` gives it an output's axes again.
-        """
-        return OutputExpr(kind="array", kids=(self,))
-
-    def scalar(self) -> OutputExpr:
-        """Like :meth:`array`, for a 0-d output; checks the shape is ``()``."""
-        return OutputExpr(kind="scalar", kids=(self,))
-
-    def with_values(self, values: object) -> OutputExpr:
-        """This output's times, dims and map with ``values``; see :meth:`Output.with_values`."""
-        return OutputExpr(kind="with_values", kids=(self, _coerce(values)))
-
-    def __neg__(self) -> OutputExpr:
-        return OutputExpr(kind="unary", op="neg", kids=(self,))
-
-    def __abs__(self) -> OutputExpr:
-        return OutputExpr(kind="unary", op="abs", kids=(self,))
-
-    def __add__(self, other: object) -> OutputExpr:
-        return _binary("add", self, other)
-
-    def __radd__(self, other: object) -> OutputExpr:
-        return _binary("add", other, self)
-
-    def __sub__(self, other: object) -> OutputExpr:
-        return _binary("sub", self, other)
-
-    def __rsub__(self, other: object) -> OutputExpr:
-        return _binary("sub", other, self)
-
-    def __mul__(self, other: object) -> OutputExpr:
-        return _binary("mul", self, other)
-
-    def __rmul__(self, other: object) -> OutputExpr:
-        return _binary("mul", other, self)
-
-    def __truediv__(self, other: object) -> OutputExpr:
-        return _binary("div", self, other)
-
-    def __rtruediv__(self, other: object) -> OutputExpr:
-        return _binary("div", other, self)
-
-    def __pow__(self, other: object) -> OutputExpr:
-        return _binary("pow", self, other)
-
-    def __rpow__(self, other: object) -> OutputExpr:
-        return _binary("pow", other, self)
-
-    # Ahead of ndarray's own operators, so ``ndarray * ref`` reaches
-    # ``__array_ufunc__`` rather than an object-array loop.
-    __array_priority__: ClassVar[int] = 1000
-
-    def __array_ufunc__(self, ufunc: Any, method: str, *inputs: Any, **kwargs: Any) -> Any:
-        from summer4.flows.algebra import dispatch_ufunc
-
-        return dispatch_ufunc(ufunc, method, inputs, kwargs, mode="output_expr")
-
-    def __array_function__(
-        self,
-        func: Any,
-        types: Any,
-        args: tuple[Any, ...],
-        kwargs: Mapping[str, Any],
-    ) -> Any:
-        from summer4.flows.algebra import dispatch_array_function
-
-        return dispatch_array_function(func, types, args, kwargs, mode="output_expr")
-
-
-def _coerce(value: object) -> OutputExpr:
-    if isinstance(value, OutputExpr):
-        return value
-    if isinstance(value, _LEAF_TYPES):
-        return OutputExpr.leaf(value)
-    if isinstance(value, RateOps):
-        from summer4.flows.stages import rate_stage
-
-        # A parameter-only expression is applied after the solve. One that reads
-        # time, state or flows has no value there, so it is saved during the solve.
-        if rate_stage(value) == "step":
-            return OutputExpr.leaf(SavedExpr(value))
-        return OutputExpr(kind="param", param=value)
-    if _is_numeric(value):
-        return OutputExpr(kind="const", value=value)
-    raise TypeError(
-        "An output expression combines save specs, output refs, numbers, arrays, "
-        f"and parameter expressions. Got {type(value).__name__}."
-    )
-
-
-def _binary(op: str, left: object, right: object) -> OutputExpr:
-    return OutputExpr(kind="binary", op=op, kids=(_coerce(left), _coerce(right)))
-
-
-def _ref_list(expr: OutputExpr) -> list[str]:
+def _ref_list(expr: RateOps[Any]) -> list[str]:
     """Names this expression reads, in walk order, without duplicates."""
     found: list[str] = []
-    if expr.kind == "ref" and expr.name is not None:
-        found.append(expr.name)
-    for kid in expr.kids:
-        for name in _ref_list(kid):
-            if name not in found:
-                found.append(name)
+    seen: set[int] = set()
+
+    def walk(node: RateOps[Any]) -> None:
+        if id(node) in seen:
+            return
+        seen.add(id(node))
+        if isinstance(node, OutputRef) and node.name not in found:
+            found.append(node.name)
+        for child in rate_children(node):
+            walk(child)
+
+    walk(expr)
     return found
 
 
-def _leaves(expr: OutputExpr) -> list[Quantity]:
-    if expr.kind == "leaf":
-        if expr.quantity is None:
-            raise TypeError("Output leaf is missing its save spec.")
-        return [expr.quantity]
+def _leaves(expr: RateOps[Any]) -> list[Quantity]:
+    """The save specs this expression reads, in walk order (a shared node is walked once)."""
     found: list[Quantity] = []
-    for kid in expr.kids:
-        found.extend(_leaves(kid))
+    seen: set[int] = set()
+
+    def walk(node: RateOps[Any]) -> None:
+        if id(node) in seen:
+            return
+        seen.add(id(node))
+        if isinstance(node, Saved):
+            found.append(node.quantity)
+        for child in rate_children(node):
+            walk(child)
+
+    walk(expr)
     return found
 
 
 def _same(left: Quantity, right: Quantity) -> bool:
     return left == right
-
-
-def _apply_deferred(fn: Callable[..., Any], args: list[Any], kwargs: dict[str, Any]) -> Any:
-    """Call a ``defer`` function on evaluated arguments and apply its return contract.
-
-    An :class:`Output` is returned as is. Any other value must be an array shaped
-    like the first :class:`Output` argument; it is wrapped with that argument's
-    times and dims. With no :class:`Output` argument (only arrays from
-    :meth:`OutputExpr.array`, numbers and parameters) the value is returned as is.
-    """
-    import jax.numpy as jnp
-
-    result = fn(*args, **kwargs)
-    if isinstance(result, Output):
-        return result
-    label = getattr(fn, "__name__", repr(fn))
-    first = next((value for value in (*args, *kwargs.values()) if isinstance(value, Output)), None)
-    if first is None:
-        return result
-    if isinstance(first.values, PropertyData):
-        want = tuple(jnp.shape(first.values.data))
-    else:
-        want = tuple(jnp.shape(first.values))
-    got = tuple(jnp.shape(result))
-    if got != want:
-        raise TypeError(
-            f"defer({label}) returned an array of shape {got}; it must return an Output "
-            f"or an array of the first Output argument's shape {want}."
-        )
-    if isinstance(first.values, PropertyData):
-        return first._with(values=PropertyData(first.values.pmap, result))
-    return first._with(values=result)
 
 
 def _as_named_array(name: str, value: Any) -> Any:
@@ -424,18 +194,28 @@ class OutputSet:
         if flow_values not in ("rate", "midpoint"):
             raise ValueError(f"flow_values must be 'rate' or 'midpoint', got {flow_values!r}.")
         self._order: list[str] = []
-        self._exprs: dict[str, OutputExpr] = {}
+        self._exprs: dict[str, RateOps[Post]] = {}
+        self._lifted: dict[int, tuple[RateOps[Any], RateOps[Post]]] = {}
         self._hidden: set[str] = set()
         self.flow_values: FlowValues = flow_values
         self.naming: Naming = naming
 
-    def __setitem__(self, name: str, value: Quantity | OutputExpr | RateOps) -> None:
+    def __setitem__(self, name: str, value: Quantity | RateOps[Post]) -> None:
         self.set(name, value)
 
     def set(
-        self, name: str, value: Quantity | OutputExpr | RateOps, *, keep: bool = True
-    ) -> OutputExpr:
+        self, name: str, value: Quantity | RateOps[Post], *, keep: bool = True
+    ) -> RateOps[Post]:
         """Assign ``name`` and return its expression; ``outputs[name] = value`` is ``keep=True``.
+
+        ``value`` is a save spec (stored as a :class:`~summer4.results.expr.Saved` leaf)
+        or a rate expression of any stage:
+
+        - **run** (parameters and constants only): stored as it is; :meth:`evaluate`
+          returns its value in ``Result.arrays``;
+        - **step** (time, state or flows): the solve saves it, as a ``SavedExpr``;
+        - **post** (reads outputs): each largest step-stage subtree is saved by the
+          solve and the rest is computed after it.
 
         ``keep=False`` makes ``name`` an intermediate (summer2's
         ``save_results=False``): other outputs can read it with :meth:`ref`, and
@@ -445,18 +225,10 @@ class OutputSet:
         """
         if not isinstance(name, str) or not name:
             raise ValueError(f"Output name must be a non-empty string, got {name!r}.")
-        if isinstance(value, OutputExpr):
-            expr = value
-        elif isinstance(value, _LEAF_TYPES):
-            expr = OutputExpr.leaf(value)
+        if isinstance(value, _SAVE_SPECS):
+            expr: RateOps[Post] = Saved(value)
         elif isinstance(value, RateOps):
-            expr = _coerce(value)
-            if expr.kind == "param":
-                raise ValueError(
-                    f"Output {name!r} is a constant (it reads only parameters), not a time "
-                    "series. Multiply a saved quantity by it, or save an expression that "
-                    "reads time, state or flows."
-                )
+            expr = self._lift(value, {})
         else:
             raise TypeError(
                 f"Output {name!r} must be a save spec, a rate expression, or an expression "
@@ -471,7 +243,68 @@ class OutputSet:
             self._hidden.add(name)
         return expr
 
-    def __getitem__(self, name: str) -> OutputExpr:
+    def _lift(self, node: RateOps[Any], stages: dict[int, Stage]) -> RateOps[Post]:
+        """``node`` with each largest step-stage subtree replaced by ``Saved(SavedExpr(...))``.
+
+        A node with nothing lifted beneath it is returned as the same object, and
+        every rebuilt node is remembered by identity across calls, so a node shared
+        by two outputs is still one object afterwards (and is evaluated once).
+        """
+        hit = self._lifted.get(id(node))
+        if hit is not None and hit[0] is node:
+            return hit[1]
+        stage = node_stage(node, stages)
+        rebuilt: RateOps[Post]
+        if stage == "run":
+            rebuilt = node
+        elif stage == "step":
+            rebuilt = Saved(SavedExpr(node))
+        elif isinstance(node, (Saved, OutputRef, PostValue)):
+            rebuilt = node
+        elif isinstance(node, BinOp):
+            left, right = self._lift(node.left, stages), self._lift(node.right, stages)
+            same = left is node.left and right is node.right
+            rebuilt = node if same else BinOp(node.op, left, right)
+        elif isinstance(node, UnaryOp):
+            arg = self._lift(node.arg, stages)
+            rebuilt = node if arg is node.arg else UnaryOp(node.op, arg)
+        elif isinstance(node, Item):
+            arg = self._lift(node.arg, stages)
+            rebuilt = node if arg is node.arg else Item(arg, node.key)
+        elif isinstance(node, PostOp):
+            arg = self._lift(node.arg, stages)
+            args = tuple(self._lift_value(v, stages) for v in node.args)
+            kwargs = tuple((k, self._lift_value(v, stages)) for k, v in node.kwargs)
+            same = (
+                arg is node.arg
+                and all(a is b for a, b in zip(args, node.args, strict=True))
+                and all(a[1] is b[1] for a, b in zip(kwargs, node.kwargs, strict=True))
+            )
+            rebuilt = node if same else PostOp(node.method, arg, args, kwargs)
+        elif isinstance(node, Defer):
+            args = tuple(self._lift(a, stages) for a in node.args)
+            kw = tuple((k, self._lift(v, stages)) for k, v in node.kwargs)
+            same = all(a is b for a, b in zip(args, node.args, strict=True)) and all(
+                a[1] is b[1] for a, b in zip(kw, node.kwargs, strict=True)
+            )
+            rebuilt = node if same else Defer(node.fn, *args, name=node.name, **dict(kw))
+        else:
+            # Any other node: fine as long as nothing beneath it needs saving.
+            for child in rate_children(node):
+                if self._lift(child, stages) is not child:
+                    raise TypeError(
+                        f"Cannot save the time-, state- or flow-dependent part of this output "
+                        f"under a {type(node).__name__} node that also reads other outputs. "
+                        "Assign that part to its own output and read it with outputs.ref(...)."
+                    )
+            rebuilt = node
+        self._lifted[id(node)] = (node, rebuilt)
+        return rebuilt
+
+    def _lift_value(self, value: Any, stages: dict[int, Stage]) -> Any:
+        return self._lift(value, stages) if isinstance(value, RateOps) else value
+
+    def __getitem__(self, name: str) -> RateOps[Post]:
         try:
             return self._exprs[name]
         except KeyError:
@@ -495,9 +328,16 @@ class OutputSet:
         """The names :meth:`evaluate` returns by default: those not assigned with ``keep=False``."""
         return tuple(name for name in self._order if name not in self._hidden)
 
-    def ref(self, name: str) -> OutputExpr:
-        """Refer to a named output, including one assigned later."""
-        return OutputExpr.ref(name)
+    def ref(self, name: str) -> RateOps[Post]:
+        """Refer to a named output, including one assigned later.
+
+        The result is a post-stage rate expression: it takes the post-ops
+        (``.sum_by()``, ``.rolling(7)``, ``.at(30.0)``, ...), arithmetic with
+        numbers, arrays and parameter expressions, NumPy ufuncs and ``defer``.
+        """
+        if not isinstance(name, str) or not name:
+            raise ValueError(f"Output name must be a non-empty string, got {name!r}.")
+        return OutputRef(name)
 
     def subset(self, names: Iterable[str]) -> OutputSet:
         """A copy in which only ``names`` are kept; every other name becomes an intermediate.
@@ -529,7 +369,7 @@ class OutputSet:
         by: By = (),
         naming: Naming | None = None,
         keep: bool = True,
-    ) -> OutputExpr:
+    ) -> RateOps[Post]:
         """Total size of the compartments matching ``where``, per save time.
 
         Stands for (summer2 ``request_output_for_compartments``)::
@@ -540,7 +380,7 @@ class OutputSet:
         ``by`` adds one output per stratum, named by ``naming`` (default: the
         set's); see :meth:`fan_out`.
         """
-        leaf = OutputExpr.leaf(Compartments())
+        leaf = Saved(Compartments())
         base = leaf if where is None else leaf.select(where)
         expr = self.set(name, base.sum_by(), keep=keep)
         self._fan_out(name, base, by, side=None, post=None, naming=naming, keep=keep)
@@ -558,7 +398,7 @@ class OutputSet:
         side: Literal["source", "dest"] = "source",
         naming: Naming | None = None,
         keep: bool = True,
-    ) -> OutputExpr:
+    ) -> RateOps[Post]:
         """Total of ``flow`` over the edges whose source matches ``source`` and dest ``dest``.
 
         Stands for (summer2 ``request_output_for_flow``)::
@@ -582,13 +422,13 @@ class OutputSet:
         values = self.flow_values if values is None else values
         if values not in ("rate", "midpoint"):
             raise ValueError(f"values must be 'rate' or 'midpoint', got {values!r}.")
-        leaf = OutputExpr.leaf(FlowMass(flow))
+        leaf = Saved(FlowMass(flow))
         parts: list[Selector] = []
         if source is not None:
             parts.append(Source(source))
         if dest is not None:
             parts.append(Dest(dest))
-        base = leaf
+        base: RateOps[Post] = leaf
         if parts:
             sel = parts[0] if len(parts) == 1 else parts[0] & parts[1]
             base = leaf.select(sel)
@@ -598,7 +438,7 @@ class OutputSet:
         self._fan_out(name, base, by, side=side, post=post, naming=naming, keep=keep)
         return expr
 
-    def aggregate(self, name: str, sources: Sequence[str], *, keep: bool = True) -> OutputExpr:
+    def aggregate(self, name: str, sources: Sequence[str], *, keep: bool = True) -> RateOps[Post]:
         """Sum of the named outputs ``sources``.
 
         Stands for (summer2 ``request_aggregate_output``)::
@@ -620,7 +460,7 @@ class OutputSet:
 
     def cumulative_integral(
         self, name: str, source: str, *, start: Any = None, keep: bool = True
-    ) -> OutputExpr:
+    ) -> RateOps[Post]:
         """Running integral of the rate ``source`` from ``start`` (a save time).
 
         Stands for (summer2 ``request_cumulative_output`` on a rate)::
@@ -632,7 +472,9 @@ class OutputSet:
         """
         return self.set(name, self.ref(source).cumulative_integral(start=start), keep=keep)
 
-    def cumsum(self, name: str, source: str, *, start: Any = None, keep: bool = True) -> OutputExpr:
+    def cumsum(
+        self, name: str, source: str, *, start: Any = None, keep: bool = True
+    ) -> RateOps[Post]:
         """Running sum of the amounts ``source`` from ``start`` (a save time).
 
         Stands for (summer2 ``request_cumulative_output`` on amounts)::
@@ -651,7 +493,7 @@ class OutputSet:
         *args: Any,
         keep: bool = True,
         **kwargs: Any,
-    ) -> OutputExpr:
+    ) -> RateOps[Post]:
         """``fn`` applied after the solve to outputs and parameters.
 
         Stands for (summer2 ``request_function_output``)::
@@ -674,7 +516,7 @@ class OutputSet:
     def fan_out(
         self,
         name: str,
-        expr: OutputExpr,
+        expr: RateOps[Any],
         by: By,
         *,
         side: Literal["source", "dest"] | None = None,
@@ -713,7 +555,7 @@ class OutputSet:
     def _fan_out(
         self,
         name: str,
-        expr: OutputExpr,
+        expr: RateOps[Any],
         by: By,
         *,
         side: Literal["source", "dest"] | None,
@@ -832,7 +674,8 @@ class OutputSet:
         :class:`~summer4.results.result.Result` is keyed by output name, in
         assignment order, and is safe to build under ``jit``. A name whose
         expression evaluates to a plain array (built with
-        :meth:`OutputExpr.array` or :meth:`OutputExpr.scalar`) is in
+        :meth:`~summer4.flows.rates.RateOps.array` or
+        :meth:`~summer4.flows.rates.RateOps.scalar`) is in
         ``Result.arrays``; ``named[name]`` finds either kind.
         """
         order = self._topo()
@@ -857,87 +700,28 @@ class OutputSet:
             raise KeyError(f"No save key for leaf {qty!r}.")
 
         computed: dict[str, Any] = {}
-
-        def eval_node(expr: OutputExpr) -> Any:
-            if expr.kind == "leaf":
-                if expr.quantity is None:
-                    raise TypeError("Output leaf is missing its save spec.")
-                key = key_for(expr.quantity)
-                if key not in result:
-                    known = list(result.keys())
-                    raise KeyError(
-                        f"Solved result has no leaf {key!r}. "
-                        f"Run with save=outputs.plan(...). Known keys: {known}."
-                    )
-                return result[key]
-            if expr.kind == "ref":
-                if expr.name is None:
-                    raise TypeError("Output ref is missing its name.")
-                try:
-                    return computed[expr.name]
-                except KeyError:
-                    raise KeyError(f"Output {expr.name!r} is not evaluated yet.") from None
-            if expr.kind == "const":
-                return expr.value
-            if expr.kind == "param":
-                if params is None:
-                    raise ValueError(
-                        "This output multiplies by a parameter, but evaluate() "
-                        "was given params=None."
-                    )
-                from summer4.flows.compiled import eval_closed
-
-                return eval_closed(expr.param, params)
-            if expr.kind == "unary":
-                child = eval_node(expr.kids[0])
-                if isinstance(child, Output):
-                    return child._map_unary(expr.op or "")
-                from summer4.flows.algebra import apply_unary
-
-                return apply_unary(expr.op or "", child)
-            if expr.kind == "binary":
-                left = eval_node(expr.kids[0])
-                right = eval_node(expr.kids[1])
-                if isinstance(left, Output) or isinstance(right, Output):
-                    return Output._combine(left, right, expr.op or "")
-                from summer4.flows.algebra import apply_binary
-
-                return apply_binary(expr.op or "", left, right)
-            if expr.kind == "call":
-                child = eval_node(expr.kids[0])
-                if not isinstance(child, Output):
-                    raise TypeError(
-                        f"{expr.method}() applies to an Output, got {type(child).__name__}."
-                    )
-                if expr.method not in _CALLS:
-                    raise AttributeError(expr.method)
-                fn: Callable[..., Output] = getattr(child, expr.method)
-                return fn(*expr.args, **dict(expr.kwargs))
-            if expr.kind in ("array", "scalar"):
-                child = eval_node(expr.kids[0])
-                if not isinstance(child, Output):
-                    raise TypeError(
-                        f"{expr.kind}() applies to an Output, got {type(child).__name__}."
-                    )
-                return child.array() if expr.kind == "array" else child.scalar()
-            if expr.kind == "with_values":
-                template = eval_node(expr.kids[0])
-                if not isinstance(template, Output):
-                    raise TypeError(
-                        "with_values() applies to an Output, got " f"{type(template).__name__}."
-                    )
-                return template.with_values(eval_node(expr.kids[1]))
-            if expr.kind == "defer":
-                values = [eval_node(kid) for kid in expr.kids]
-                n_kwargs = len(expr.kwargs)
-                n_pos = len(values) - n_kwargs
-                kw_names = [key for key, _none in expr.kwargs]
-                kw_values = dict(zip(kw_names, values[n_pos:], strict=True))
-                return _apply_deferred(expr.value, values[:n_pos], kw_values)
-            raise TypeError(f"Unknown output expression {expr.kind!r}.")
-
+        returned_names = set(wanted)
+        memo: dict[int, tuple[RateOps[Any], Any]] = {}
+        stages: dict[int, Stage] = {}
         for name in order:
-            value = eval_node(self._exprs[name])
+            value = eval_post(
+                self._exprs[name],
+                result=result,
+                params=params,
+                key_for=key_for,
+                computed=computed,
+                memo=memo,
+                stages=stages,
+            )
+            if isinstance(value, (tuple, Mapping)):
+                if name not in returned_names:
+                    # A hidden bundle: kept for the ``OutputRef`` readers that name its fields.
+                    computed[name] = value
+                    continue
+                raise TypeError(
+                    f"Output {name!r} evaluated to a {type(value).__name__}, a bundle of values; "
+                    "name one field, for example `field_refs(expr, Schema).x`."
+                )
             if not isinstance(value, Output):
                 value = _as_named_array(name, value)
             computed[name] = value

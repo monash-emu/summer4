@@ -20,22 +20,26 @@ The guide builds up one model at a time:
 
 The textbook chapters show the same ideas applied to fuller models.
 
+Rates and outputs are written in one way (Phase M, finished):
+
+- **One expression type for rates and outputs.** `Param`, `Time()`, `Reduce(...)`, the save specs (`Compartments(...)`, `FlowMass(...)`) and `outputs.ref(...)` combine with the same arithmetic, NumPy functions and `defer`. Any expression can be saved as an output.
+- **Three stages.** An expression is read at run start (parameters), at every step of the solve (time, state, flows) or after the solve (outputs). A place that takes an expression refuses a stage that comes too late with a clear message, and mypy reports the same mistake before the code runs.
+- **More after the solve.** `cumulative_integral()` and the other output verbs work on any expression that changes over the run, a save spec takes operators (`2 * FlowMass("infection")`), and one `defer`red function can return several outputs, read with `field_refs`.
+- **Outputs from parameters alone.** `outputs["r0"] = Param("beta") / Param("gamma")` is an output, and `posterior_runs` returns it, and any time-free output, for every posterior draw (`PosteriorRuns.arrays`).
+- **Custom force of infection with parameters.** `ForceOfInfection(kind=custom_kind(fn, Param("k")))` passes parameters to your shape, so they can be learned.
+
+After calibrating, `summer4.epi.calibration.workflow` draws the results:
+
+- **Figures of the results.** Many fitted or sampled runs as overlaid lines (`wf.plot_spaghetti`), quantile ribbons with the observed targets on top (`wf.plot_ribbons`, `wf.add_targets`), each scenario's effect against a baseline (`wf.plot_scenarios`), and the design, optimisation and MCMC chains (`wf.plot_design`, `wf.plot_optimisation`, `wf.plot_chains`).
+
+Not covered yet: comparisons and `np.where` on expressions, `np.sum` or `np.cumsum` of an output, a lazy peak, and a saved expression grouped by more than one property. Each is recorded as a future plan in the repository.
+
 ## Still here, on the way out
 
-These older ways of writing a model still work, and nothing in the guide uses them. Each one
-has a newer replacement, which is being built in the steps shown.
-
-| Older way | What it is for | Replaced in | Newer way (will be) |
-| --- | --- | --- | --- |
-| `ForceOfInfection(kind=...)` with a plain Python function | A custom force of infection | Step 42 | `custom_kind(fn, Param(...))`, which will pass your parameters to the function |
-
-When a step replaces one of these, it removes the old way at the same time, and this table
-loses that row.
+Nothing is on the way out: every older way of writing a model has been removed or replaced.
 
 ## Coming next
 
-- **Phase M (steps 36 to 44)** will give rates and outputs one expression type, so any quantity can be combined and saved in the same way. Steps 40 and 41 have already landed: any expression can be saved as an output, and `field_refs` with `defer` replaces `derived_fn`. It will also check the stages of a run when the model is built, so that mistakes are caught before the model runs.
-- **Step 28** will draw plots of calibrated outputs: many fitted runs as overlaid lines, and quantile ribbons with the observed targets on top.
 - **Track G (steps 16 to 19)** will add susceptibility to the force of infection, contact-survey matrices, and textbook chapters 15 to 19.
 
 For the full plan, see the [project roadmap on GitHub](https://github.com/monash-emu/summer4/blob/main/docs/dev/roadmap.md).

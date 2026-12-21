@@ -21,7 +21,15 @@ from summer4 import (
     TargetSet,
     TransitionFlow,
 )
-from summer4.epi import BayesianModel, FOIKind, ForceOfInfection, MixingMatrix, Poisson, Uniform
+from summer4.epi import (
+    BayesianModel,
+    FOIKind,
+    ForceOfInfection,
+    MixingMatrix,
+    Poisson,
+    Uniform,
+    custom_kind,
+)
 from summer4.flows.compiled import CompiledModel
 
 STATE = Property("state", ("S", "I", "R"))
@@ -191,7 +199,9 @@ def test_custom_kind_receives_ungrouped_rates() -> None:
         seen.append(denominator.properties)
         return infectious / denominator
 
-    cm = _sir(ForceOfInfection("foi", infectious=STATE["I"], kind=freq, contact_rate=0.2))
+    cm = _sir(
+        ForceOfInfection("foi", infectious=STATE["I"], kind=custom_kind(freq), contact_rate=0.2)
+    )
     np.testing.assert_allclose(_capture(cm, "foi"), 0.2 * I_TOTAL / N_TOTAL, rtol=1e-6)
     assert seen and all(props == () for props in seen)
 

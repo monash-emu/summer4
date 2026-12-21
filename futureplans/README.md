@@ -26,6 +26,11 @@ note into `plans/<slug>.plan.md` when it becomes scheduled work.
   centred vs non-centred hierarchies (the funnel) and automated checks for it.
 - [`mcmc-chunk-recompile.md`](mcmc-chunk-recompile.md) — **resolved**: `sample_until`
   maps chains through a cached `pmap` / `jit(vmap)`, so later chunks do not recompile.
+- [`posterior-predictive-observation-noise.md`](posterior-predictive-observation-noise.md)
+  — `posterior_runs` / `wf.plot_ribbons` show trajectory bands, not
+  posterior-predictive intervals; likelihoods cannot be sampled.
+- [`posterior-runs-calendar-axis.md`](posterior-runs-calendar-axis.md) —
+  `PosteriorRuns.times` drops the `Epoch`, so calibration figures use model time.
 
 - [`state-ledgers-flow-integral.md`](state-ledgers-flow-integral.md) — opt-in
   exact flow accumulation via `State.ledgers` (post-hoc trapezoid is not the
@@ -86,3 +91,11 @@ note into `plans/<slug>.plan.md` when it becomes scheduled work.
   pilots keep `chain_method="vectorized"`?
 - [`parallel-chains-diffrax-grad.md`](parallel-chains-diffrax-grad.md) — `chain_method="parallel"`
   fails with gradients through adaptive diffrax on JAX >= 0.11, so `"auto"` stays vectorized (`CX45`).
+- [`output-expr-comparisons.md`](output-expr-comparisons.md) — no `<`, `==` or `np.where` on
+  output expressions; wait for the smooth-interpolators design (step 53).
+- [`output-expr-array-functions.md`](output-expr-array-functions.md) — `np.sum` and `np.cumsum`
+  of an output expression raise `TypeError`; use the post-ops (step 53).
+- [`saved-expr-multi-property.md`](saved-expr-multi-property.md) — a saved expression grouped by
+  two properties, or per compartment or per edge, is refused (step 53).
+- [`posterior-runs-non-series-outputs.md`](posterior-runs-non-series-outputs.md) —
+  **resolved**: `posterior_runs` keeps time-free and array outputs in `PosteriorRuns.arrays` (step 54).

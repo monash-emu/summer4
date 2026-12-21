@@ -104,10 +104,15 @@ def test_step_stage_part_of_a_mixed_expression_is_lifted() -> None:
     np.testing.assert_allclose(np.asarray(named["per_g"].array()), inc / 0.1)
 
 
-def test_a_parameter_only_output_raises() -> None:
+def test_a_parameter_only_output_comes_back_in_arrays() -> None:
     outputs = OutputSet()
-    with pytest.raises(ValueError, match="not a time"):
-        outputs["c"] = Param("b") * 2.0
+    outputs["beta"] = BETA
+    outputs["c"] = Param("b") * 2.0
+    result = _sir().run(PARAMS, Y0, save=outputs.plan(), **EULER)
+    named = outputs.evaluate(result, PARAMS)
+    assert float(named.arrays["c"]) == pytest.approx(0.6)
+    with pytest.raises(ValueError, match="was given params=None"):
+        outputs.evaluate(result, None)
 
 
 def test_equal_expressions_share_one_save() -> None:

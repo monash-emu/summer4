@@ -2,8 +2,9 @@
 
 ``BayesianModel.posterior_runs`` normalises draws to a constrained site dict
 with leading axis ``n``, evaluates each scenario in memory-bounded chunks, and
-returns a :class:`PosteriorRuns` that keeps per-draw series for spaghetti plots
-(step 28) as well as Kiribati-shaped quantile / difference frames.
+returns a :class:`PosteriorRuns` that keeps per-draw series (drawn by the
+``workflow.plot_*`` figures) as well as Kiribati-shaped quantile / difference
+frames.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from typing import Any, Literal
 import numpy as np
 
 from summer4.flows.compiled import CompiledModel
+from summer4.results.output import Output
 from summer4.results.outputset import OutputSet
 from summer4.results.plan import SavePlan
 
@@ -38,10 +40,21 @@ class Scenario:
 class PosteriorRuns:
     """Per-draw scenario outputs with Kiribati quantile / difference summaries.
 
-    ``samples(scenario, output)`` returns shape ``(n, t)``. Quantile frames use
+    ``samples(scenario, output)`` returns shape ``(n, t)`` for a series and
+    ``(n, ...)`` for an output in ``arrays``; ``difference()`` gives the paired
+    per-draw difference of two scenarios, in the same shapes. Quantile frames use
     a time index and MultiIndex columns ``(output, quantile)`` with quantile
     labels as strings. Difference frames use a quantile index and ``X`` /
     ``X_relative`` columns for each logical name in ``outputs=``.
+
+    ``series`` and ``output_names`` hold only the outputs that are one time
+    series. A time-free output (``ref.integrate()``, ``ref.at(t)``) or an
+    array-valued one (``ref.array()``, ``ref.scalar()``, a parameter-only
+    output such as R0) is in ``arrays`` (scenario, name, ``(n, ...)``) and
+    ``array_names``. :meth:`quantiles` and :meth:`differences` cover series
+    only; :meth:`array_quantiles` summarises the scalar arrays. The object has
+    no save or load, so ``arrays`` has no persistence to keep in step. Only the
+    values are stored; an output's dims and group labels are dropped.
     """
 
     times: np.ndarray
@@ -51,17 +64,26 @@ class PosteriorRuns:
     scenario_names: tuple[str, ...]
     output_names: tuple[str, ...]
     draws: dict[str, np.ndarray] = field(repr=False)
+    # scenario -> output_name -> (n, ...)
+    arrays: dict[str, dict[str, np.ndarray]] = field(default_factory=dict)
+    array_names: tuple[str, ...] = ()
 
     def samples(self, scenario: str, output: str) -> np.ndarray:
-        """Per-draw trajectory for one named output; shape ``(n, t)``."""
+        """Per-draw values for one named output.
+
+        Shape ``(n, t)`` for a series, ``(n, ...)`` for an output in ``arrays``.
+        """
         if scenario not in self.series:
             raise KeyError(f"Unknown scenario {scenario!r}. Known: {list(self.series)}.")
         by_out = self.series[scenario]
-        if output not in by_out:
-            raise KeyError(
-                f"Unknown output {output!r} for scenario {scenario!r}. " f"Known: {list(by_out)}."
-            )
-        return np.asarray(by_out[output])
+        if output in by_out:
+            return np.asarray(by_out[output])
+        by_arr = self.arrays.get(scenario, {})
+        if output in by_arr:
+            return np.asarray(by_arr[output])
+        raise KeyError(
+            f"Unknown output {output!r} for scenario {scenario!r}. " f"Known: {[*by_out, *by_arr]}."
+        )
 
     def quantiles(
         self,
@@ -85,6 +107,34 @@ class PosteriorRuns:
             frame.columns = pd.MultiIndex.from_tuples(frame.columns, names=["output", "quantile"])
             out[scen] = frame
         return out
+
+    def difference(
+        self,
+        scenario: str,
+        ref: str,
+        output: str,
+        *,
+        relative: bool = False,
+    ) -> np.ndarray:
+        """Per-draw difference from ``ref`` over time.
+
+        Shape ``(n, t)`` for a series and ``(n, ...)`` for an output in ``arrays``.
+
+        Draw ``i`` of ``scenario`` is paired with draw ``i`` of ``ref`` (the same
+        parameters), so the spread is the uncertainty in the *effect*, not the
+        spread of two independent ensembles. Absolute is scenario − ref;
+        ``relative=True`` divides by the ref draw (``nan`` where it is zero).
+        """
+        if ref not in self.series:
+            raise KeyError(f"Unknown ref scenario {ref!r}. Known: {list(self.series)}.")
+        scen_v = self.samples(scenario, output)
+        ref_v = self.samples(ref, output)
+        diff: np.ndarray = np.asarray(scen_v - ref_v)
+        if not relative:
+            return diff
+        with np.errstate(divide="ignore", invalid="ignore"):
+            rel: np.ndarray = np.where(ref_v == 0.0, np.nan, diff / ref_v)
+        return rel
 
     def differences(
         self,
@@ -113,6 +163,12 @@ class PosteriorRuns:
             raise ValueError(f"sign must be 1 or -1, got {sign!r}.")
         if ref not in self.series:
             raise KeyError(f"Unknown ref scenario {ref!r}. Known: {list(self.series)}.")
+        for name in outputs.values():
+            if name in self.array_names:
+                raise ValueError(
+                    f"Output {name!r} is not a time series, so differences() cannot use it; "
+                    "read it with samples() or array_quantiles()."
+                )
         t_idx = _nearest_time_index(self.times, float(at))
         q_arr = np.asarray(list(q), dtype=float)
         q_labels = [str(float(v)) for v in q_arr]
@@ -122,16 +178,41 @@ class PosteriorRuns:
                 continue
             cols: dict[str, np.ndarray] = {}
             for result_name, src_name in outputs.items():
-                scen_v = self.samples(scen, src_name)[:, t_idx]
-                ref_v = self.samples(ref, src_name)[:, t_idx]
-                diff = sign * (scen_v - ref_v)
+                diff = sign * self.difference(scen, ref, src_name)[:, t_idx]
                 cols[result_name] = np.quantile(diff, q_arr, axis=0)
                 if relative:
-                    with np.errstate(divide="ignore", invalid="ignore"):
-                        rel = np.where(ref_v == 0.0, np.nan, diff / ref_v)
+                    rel = sign * self.difference(scen, ref, src_name, relative=True)[:, t_idx]
                     cols[f"{result_name}_relative"] = np.quantile(rel, q_arr, axis=0)
             frame = pd.DataFrame(cols, index=q_labels)
             frame.index.name = "quantile"
+            out[scen] = frame
+        return out
+
+    def array_quantiles(
+        self,
+        q: Sequence[float] = (0.025, 0.25, 0.5, 0.75, 0.975),
+    ) -> dict[str, Any]:
+        """Quantiles over draws of each scalar array output: ``q`` index, one column per name.
+
+        Raises ``ValueError`` for an array output that is not one scalar per
+        draw (samples shape other than ``(n,)``), naming it.
+        """
+        import pandas as pd
+
+        q_arr = np.asarray(list(q), dtype=float)
+        out: dict[str, Any] = {}
+        for scen in self.scenario_names:
+            cols: dict[str, np.ndarray] = {}
+            for name in self.array_names:
+                vals = self.samples(scen, name)
+                if vals.shape != (self.n,):
+                    raise ValueError(
+                        f"array_quantiles needs one scalar per draw; output {name!r} has "
+                        f"samples of shape {vals.shape}."
+                    )
+                cols[name] = np.quantile(vals, q_arr, axis=0)
+            frame = pd.DataFrame(cols, index=q_arr)
+            frame.index.name = "q"
             out[scen] = frame
         return out
 
@@ -158,6 +239,33 @@ def _series_1d(output: Any) -> Any:
         "posterior_runs requires scalar time series outputs; got shape "
         f"{tuple(arr.shape)}. Use OutputSet entries with .sum_by() (or similar)."
     )
+
+
+def _array_values(value: Any) -> Any:
+    """A non-series named output as a plain JAX array: an ``Output``'s values or an array."""
+    import jax.numpy as jnp
+
+    if isinstance(value, Output):
+        value = value.array()
+    return jnp.asarray(value)
+
+
+def _split_names(probe: Any, names: tuple[str, ...]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Classify kept names once: ``(series, other)``.
+
+    A series is an ``Output`` with ``time`` in ``dims``; anything else (a
+    time-free ``Output``, or an array in ``Result.arrays``) is other. A series
+    that :func:`_series_1d` rejects still raises there; it is not moved to other.
+    """
+    series: list[str] = []
+    other: list[str] = []
+    for name in names:
+        value = probe[name]
+        if isinstance(value, Output) and "time" in value.dims:
+            series.append(name)
+        else:
+            other.append(name)
+    return tuple(series), tuple(other)
 
 
 def _as_draw_dict(
@@ -361,14 +469,21 @@ def _run_scenario_draws(
     save_plan: SavePlan,
     draw_dict: dict[str, np.ndarray],
     names: tuple[str, ...],
+    array_names: tuple[str, ...] = (),
     batch: int,
-) -> np.ndarray:
-    """Return stacked draws as ``(n, n_out, t)`` for one scenario."""
+) -> tuple[np.ndarray, dict[str, np.ndarray]]:
+    """Return ``(series, arrays)`` for one scenario.
+
+    ``series`` is ``(n, len(names), t)``; ``arrays`` maps each of ``array_names``
+    to ``(n, ...)``. ``names`` and ``array_names`` come from :func:`_split_names`
+    on one un-vmapped evaluation at the first draw.
+    """
     import jax
     import jax.numpy as jnp
 
     n_draws = next(iter(draw_dict.values())).shape[0]
     names_local = names
+    array_names_local = array_names
     outputs_local = outputs
     compiled_local = compiled
     merge_local = merge_fn
@@ -384,15 +499,22 @@ def _run_scenario_draws(
         if outputs_local is not None:
             scored = outputs_local.evaluate(result, params)
         cols = tuple(_series_1d(scored[name]) for name in names_local)
-        return jnp.stack(cols, axis=0)
+        block = jnp.stack(cols, axis=0) if cols else jnp.zeros((0, 0))
+        others = {name: _array_values(scored[name]) for name in array_names_local}
+        return block, others
 
     run_chunk = jax.jit(jax.vmap(run_draw, in_axes=({k: 0 for k in draw_dict},)))
     chunks: list[np.ndarray] = []
+    other_chunks: dict[str, list[np.ndarray]] = {name: [] for name in array_names}
     for start in range(0, n_draws, batch):
         stop = min(start + batch, n_draws)
         chunk = {k: jnp.asarray(v[start:stop]) for k, v in draw_dict.items()}
-        chunks.append(np.asarray(run_chunk(chunk)))
-    return np.concatenate(chunks, axis=0)
+        block, others = run_chunk(chunk)
+        chunks.append(np.asarray(block))
+        for name in array_names:
+            other_chunks[name].append(np.asarray(others[name]))
+    stacked = {name: np.concatenate(parts, axis=0) for name, parts in other_chunks.items()}
+    return np.concatenate(chunks, axis=0), stacked
 
 
 def run_posterior(
@@ -433,6 +555,9 @@ def run_posterior(
 
     batch = max(1, int(batch_size))
     series: dict[str, dict[str, np.ndarray]] = {}
+    arrays: dict[str, dict[str, np.ndarray]] = {}
+    series_names: tuple[str, ...] | None = None
+    other_names: tuple[str, ...] | None = None
     times_out: np.ndarray | None = None
     output_names: tuple[str, ...] | None = None
 
@@ -456,13 +581,24 @@ def run_posterior(
                 f"Scenario {scen_name!r} output names {names} differ from "
                 f"{output_names}; every scenario must share the same output set."
             )
-        t_probe = np.asarray(probe[names[0]].times.values, dtype=float)
+        scen_series, scen_other = _split_names(probe, names)
+        if series_names is None:
+            series_names, other_names = scen_series, scen_other
+        elif (scen_series, scen_other) != (series_names, other_names):
+            raise ValueError(
+                f"Scenario {scen_name!r} has series {scen_series} and other outputs "
+                f"{scen_other}; the first scenario has {series_names} and {other_names}."
+            )
+        if scen_series:
+            t_probe = np.asarray(probe[scen_series[0]].times.values, dtype=float)
+        else:
+            t_probe = np.asarray(probe.times.values, dtype=float)
         if times_out is None:
             times_out = t_probe
         elif not np.allclose(times_out, t_probe):
             raise ValueError(f"Scenario {scen_name!r} times differ from the first scenario.")
 
-        all_draws = _run_scenario_draws(
+        all_draws, all_arrays = _run_scenario_draws(
             compiled=compiled,
             outputs=outputs,
             run_kwargs=run_kwargs,
@@ -470,19 +606,24 @@ def run_posterior(
             merge_fn=merge_fn,
             save_plan=save_plan,
             draw_dict=draw_dict,
-            names=names,
+            names=scen_series,
+            array_names=scen_other,
             batch=batch,
         )
-        series[scen_name] = {name: all_draws[:, i, :] for i, name in enumerate(names)}
+        series[scen_name] = {name: all_draws[:, i, :] for i, name in enumerate(scen_series)}
+        arrays[scen_name] = all_arrays
 
     assert times_out is not None and output_names is not None
+    assert series_names is not None and other_names is not None
     return PosteriorRuns(
         times=times_out,
         series=series,
         n=next(iter(draw_dict.values())).shape[0],
         scenario_names=tuple(scen_map.keys()),
-        output_names=output_names,
+        output_names=series_names,
         draws={k: np.asarray(v) for k, v in draw_dict.items()},
+        arrays=arrays,
+        array_names=other_names,
     )
 
 

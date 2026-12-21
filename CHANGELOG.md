@@ -11,6 +11,125 @@ Narrative release notes for the documentation site live in
 
 ## [Unreleased]
 
+### Added
+
+- **Phase M: one lazy idiom for rates and outputs** (roadmap steps 36 to 44, 53 and 54; the
+  per-step entries follow; acceptance notebook
+  `examples/notebooks/27-unified-lazy-idiom.ipynb`). Rates and outputs are one expression type,
+  `RateOps`, with three stages ordered `run < step < post`.
+  - *New spellings.*
+    `join_stages` and `contains_post` (`summer4.flows.stages`), and the post-stage nodes `Saved`,
+    `OutputRef`, `PostOp`, `PostValue` with `as_post` and `eval_post` (`summer4.results.expr`);
+    a post-solve node in a flow rate, adjustment, split proportion, initial population or
+    `eval_closed` is a `ValueError` at `compile` (for `eval_closed`, when it is called). The
+    post-ops are methods of every rate expression and work on any time-dependent expression
+    (`(Param("b") * Time()).cumulative_integral()`), plus `between`, `reduce_by` and `resample`.
+    Save specs take operators and NumPy ufuncs (`2 * FlowMass("inf")`); `expr[key]` builds an
+    `Item`; `Param("b") * FlowMass("inf")` builds an expression. A parameter-only output
+    (`outputs["r0"] = Param("b") / Param("g")`) comes back in `Result.arrays`. `field_refs` reads
+    each field of a `defer`red function that returns a tuple, `NamedTuple` or mapping, so one
+    function can give several outputs. `PosteriorRuns.arrays`, `array_names`,
+    `samples()` from either store and `array_quantiles()` keep outputs that are not one time
+    series. `custom_kind(fn, *args)` (from `summer4.epi`) is a force-of-infection shape that takes
+    rate-expression arguments. `RateOps[Run | Step | Post]` and the markers `Run`, `Step`, `Post`
+    (from `summer4.flows`) let mypy check the stage of every slot.
+  - *Removed, with the replacement.* `OutputExpr` is replaced by the rate-expression nodes:
+    `outputs.ref(name)` and the chains on a save spec return `RateOps`. A bare callable
+    `ForceOfInfection(kind=...)` is replaced by `kind=custom_kind(fn)`. A post-op on an
+    expression that reads time or state no longer raises; a post-op on a parameter-only (run-stage)
+    expression raises `TypeError` at run time, for example `Param("b").rolling(7)`; mypy does not
+    catch it.
+    `posterior_runs` no longer returns a time-free output as a one-point series: read it with
+    `samples()` or `array_quantiles()`. Earlier in this phase (steps 40 and 41) and in step 48, without a deprecation cycle:
+    `derived_fn` and `derived_refs` are replaced by `field_refs(defer(f)(Params(), y=StateArray(),
+    t=Time()), Schema)`, `SaveFn` and `ComputedValue` by `outputs[name] = expr`, the
+    `params_are_static` keyword by the stage of the expression, and InitialPopulation callables by
+    rate expressions.
+  - *Not supported*, each with a note under `futureplans/`: comparisons and `np.where` on
+    expressions, `np.sum` / `np.cumsum` of an output, a lazy maximum or peak, and a saved
+    expression grouped by more than one property.
+- Stage-typed rate expressions (roadmap step 43, closes `CX34`): `RateOps` is generic in its stage,
+  `RateOps[Run | Step | Post]`, with markers `Run`, `Step`, `Post` exported from `summer4.flows`. mypy
+  now rejects a post-solve expression in a flow rate, adjustment or split proportion, `Time()` in an
+  `InitialPopulation` or `eval_closed`, and a step-stage likelihood `sd=` or `dispersion=`; an
+  `OutputSet` slot takes any stage. Typing only: every runtime check stays and no behaviour changes.
+  Documented limits: the error code depends on context (`[operator]` for an inline operator,
+  `[arg-type]` through a variable); a post-op on a run-stage receiver (`Param("b").rolling(7)`) is
+  still caught only at run time; `np.sin(expr)` is `Any` (a NumPy-stub limit); a `defer` call with
+  save-spec arguments is typed post-stage; `TableInterp` is typed `RateOps[Step]` whatever its `arg`;
+  an array beside a rate in `maximum` / `minimum` / `clip` type-checks at any stage (the runtime still
+  rejects it for a run or step rate); the operators on save specs (`Compartments() + x`) take an
+  unchecked operand. The time-varying helpers (`linear`, `sigmoidal`, `step`, `piecewise`,
+  `gaussian_pulse`) carry the stage of their `arg` when the other arguments are numbers; with a rate
+  among the breakpoints or values the result is `Interp[Any]`, so its stage is unchecked.
+  Scalar slots accept every number a rate slot takes at run time (`np.float32`, `np.int64`, arrays).
+- `posterior_runs` keeps outputs that are not one time series (roadmap step 54): a time-free output
+  (`ref.integrate()`, `ref.at(t)`) or an array-valued one (`ref.array()`, `ref.scalar()`, a
+  parameter-only output such as R0) is returned in `PosteriorRuns.arrays` (`(draw, ...)` per
+  scenario and name, listed in `array_names`) and read by `samples`. The series block is
+  unchanged, and `array_quantiles(q=)` summarises scalar array outputs.
+- `custom_kind(fn, *args)` (exported from `summer4.epi`) is a custom force-of-infection shape
+  whose arguments are rate expressions: `ForceOfInfection(kind=custom_kind(fn, Param("k")))`
+  calls `fn(infectious, denominator, k)`, so parameters reach the function and are learned
+  (roadmap step 42, closes `CX11`).
+
+- **Post-calibration figures** (roadmap step 28, closes `CW10` and `CW11`, so the calibration
+  workflow ledger reads 11 of 11; acceptance notebook
+  `examples/notebooks/25-calibration-workflow.ipynb`). `wf.plot_spaghetti` (one line per sampled
+  draw), `wf.plot_ribbons` (a filled band per quantile pair and the median, per scenario) and
+  `wf.plot_scenarios` (ribbons of each scenario's paired per-draw difference from a reference,
+  absolute or `relative=`) draw a `PosteriorRuns` from any stage (`Candidates`, `OptimizeRun`,
+  `MCMCRun` or `InferenceData`); `wf.plot_design`, `wf.plot_optimisation` and `wf.plot_chains`
+  (per-chain traces with split R-hat and bulk ESS, and an `MCMCRun`'s chunk boundaries) draw the
+  stages; `wf.add_targets` overlays calibration targets, matched to an output by `Target.key`.
+  Every function returns a Plotly figure, and all but `wf.plot_chains` (which builds its own
+  subplots) take `fig=` to draw onto an existing one (`wf.add_targets` takes it as its first
+  argument), so layers compose; `wf.DEFAULT_QUANTILES` is the default `q`. The figures draw time
+  series only: an output in `PosteriorRuns.arrays` raises `ValueError`.
+  `PosteriorRuns.difference(scenario, ref, output, relative=)` returns the paired per-draw
+  difference (`(draw, time)` for a series, `(draw, ...)` for an array output), and
+  `differences()` now uses it, with the same results. Plotly (`>=5.24`) is added to the
+  `calibration` extra and imported only when a figure is drawn.
+
+### Changed
+
+- A bare callable `ForceOfInfection(kind=...)` now raises `TypeError`: wrap the function as
+  `kind=custom_kind(fn)`. The callable kind is removed, with no deprecation cycle.
+- `OutputSet` stores and evaluates one expression type, `RateOps`, with the post-solve
+  stage on the same nodes as rates (roadmap step 38, closes `CX30`). `OutputExpr` is gone:
+  `outputs.ref(name)` and the chains on a save spec (`Compartments().sum_by()`) now return
+  rate-expression nodes, with the same post-ops, arithmetic, NumPy ufuncs and `defer`, and
+  the same values.
+- The post-op names (`select`, `sum_by`, `rolling`, `cumsum`, `cumulative_integral`,
+  `midpoint`, `integrate_intervals`, `integrate`, `at`, `at_times`, `array`, `scalar`,
+  `with_values`) are now methods of every rate expression, so `Param("x").at` is a method.
+  A nested parameter path that collides with one is written `Param("x")["at"]`. A post-op
+  on a constant raises `TypeError`. A rate
+  expression cannot be iterated.
+  `between`, `reduce_by`, `resample` (like the other post-op names) and indexing are now
+  methods on every rate expression, so a parameter field with one of those names is reached
+  with `Param("x")["between"]`.
+- `Defer` accepts post-stage arguments (such as `outputs.ref(...)`); `defer(f)(...)` passes
+  numbers, `int`, `bool` and arrays to `f` as written.
+- `posterior_runs` no longer records an `OutputSet` output that is time-free (for example
+  `ref.integrate()`) as a one-point series. Such outputs are in `PosteriorRuns.arrays`, so
+  `output_names` is empty and `quantiles()` has no columns for them; read them with `samples()`
+  or `array_quantiles()`.
+
+### Added
+
+- Post-solve vocabulary (roadmap step 53): a post-op works on any time-dependent expression
+  (`(Param("b") * Time()).cumulative_integral()`, `Reduce(where=I).rolling(7)`) and raises
+  only on a constant; save specs take operators and NumPy ufuncs (`2 * FlowMass("inf")`,
+  `np.exp(FlowMass("inf"))`); `between`, `reduce_by` and `resample` are post-ops; `defer`
+  may return a `NamedTuple`, tuple or mapping, and `field_refs(defer(f)(outputs.ref("x")),
+  Schema)` names each field (`expr["key"]` is an `Item`). Naming the whole bundle as an
+  output raises `TypeError`.
+- A parameter-only expression can be assigned as an output (`outputs["r0"] = Param("b") /
+  Param("g")`); it comes back as an array in `Result.arrays`.
+- `Param("b") * FlowMass("infection")` builds an expression: a rate expression accepts a
+  save spec.
+
 ## [0.3.0a6] — 2026-11-27
 
 Tag: [`v0.3.0a6`](https://github.com/monash-emu/summer4/releases/tag/v0.3.0a6)
