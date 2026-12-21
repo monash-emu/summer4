@@ -12,7 +12,7 @@ from summer4.flows.join import (
     TraitMatrix,
     _normalize_split,
 )
-from summer4.flows.rates import Adjustment, AdjustSpec, RateOps, _normalize_adjust, as_rate
+from summer4.flows.rates import Adjustment, AdjustSpec, Number, RateOps, _normalize_adjust, as_rate
 from summer4.selectors import Selector, SelectorOps
 
 
@@ -48,7 +48,7 @@ class TransitionFlow:
         name: str,
         source: Selector,
         dest: Selector,
-        rate: RateOps[Step] | float,
+        rate: RateOps[Step] | Number,
         *,
         pairing: TraitChain | TraitMatrix | None = None,
         split: SplitSpec | None = None,
@@ -79,7 +79,7 @@ class ExitFlow:
         self,
         name: str,
         source: Selector,
-        rate: RateOps[Step] | float,
+        rate: RateOps[Step] | Number,
         *,
         absolute: bool = False,
         adjust: AdjustSpec = None,
@@ -113,7 +113,7 @@ class EntryFlow:
         self,
         name: str,
         dest: Selector,
-        rate: RateOps[Step] | float,
+        rate: RateOps[Step] | Number,
         *,
         split: SplitSpec | None = None,
         adjust: AdjustSpec = None,

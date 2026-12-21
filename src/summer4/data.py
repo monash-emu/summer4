@@ -17,6 +17,7 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from summer4.enums import coerce_strenum
+from summer4.flows._stage_markers import Step
 from summer4.flows.rates import (
     ArrayConst,
     Interp,
@@ -104,7 +105,7 @@ class Data:
         kind: InterpKindArg = InterpKind.LINEAR,
         *,
         sharpness: float = 1.0,
-    ) -> Interp[Any]:
+    ) -> Interp[Step]:
         """Return an :class:`~summer4.flows.rates.Interp` over this series.
 
         Outside the observed range the interpolator clamps to the end value

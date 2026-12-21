@@ -12,7 +12,7 @@ from numpy.typing import NDArray
 
 from summer4.flows._stage_markers import Run
 from summer4.flows.join import selector_properties
-from summer4.flows.rates import Const, RateOps, _rate_bytes, as_rate
+from summer4.flows.rates import Const, Number, RateOps, _rate_bytes, as_rate
 from summer4.flows.stages import contains_post, rate_stage
 from summer4.jax.propertydata import PropertyData
 from summer4.properties import Property
@@ -31,8 +31,8 @@ class _Remainder:
 
 REMAINDER: Final = _Remainder()
 
-BaseValue = float | RateOps[Run]
-WeightSpec = Mapping[str, float | RateOps[Run] | _Remainder] | RateOps[Run]
+type BaseValue = Number | RateOps[Run]
+type WeightSpec = Mapping[str, Number | RateOps[Run] | _Remainder] | RateOps[Run]
 
 
 @dataclass(frozen=True, slots=True)

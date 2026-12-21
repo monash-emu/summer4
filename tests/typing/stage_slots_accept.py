@@ -8,12 +8,16 @@ from __future__ import annotations
 
 from typing import Any
 
+import jax.numpy as jnp
+import numpy as np
+
 from summer4 import (
     REMAINDER,
     Compartments,
     EntryFlow,
     Everything,
     ExitFlow,
+    FlowMass,
     InitialPopulation,
     Multiply,
     OutputSet,
@@ -25,14 +29,18 @@ from summer4 import (
     Time,
     Transform,
     TransitionFlow,
+    clip,
     defer,
     eval_closed,
     exp,
+    maximum,
+    minimum,
 )
 from summer4.epi.calibration.likelihoods import NegativeBinomial, Normal
 from summer4.epi.infection import ForceOfInfection, custom_kind
 from summer4.flows import Post, Run, Step
 from summer4.flows.rates import RateOps
+from summer4.timevarying import linear
 
 
 def fn(*args: Any) -> Any:
@@ -116,3 +124,24 @@ def output_cases(outputs: OutputSet) -> None:
     outputs.set("n", inc.cumsum())
     # A post-op on a run-stage receiver is not rejected by the types (the runtime check is).
     outputs["o"] = b.rolling(7)
+
+
+# --- math helpers on a save spec build a post node ----------------------------------------
+post_exp: RateOps[Post] = exp(FlowMass("inf"))
+post_max: RateOps[Post] = maximum(Compartments(), 0.0)
+post_min: RateOps[Post] = minimum(0.0, FlowMass("inf"))
+post_clip: RateOps[Post] = clip(FlowMass("inf"), 0.0, 1.0)
+
+# --- scalar slots take every number `as_rate` takes ---------------------------------------
+TransitionFlow("f", Everything(), Everything(), np.float32(0.1))
+TransitionFlow("f", Everything(), Everything(), np.zeros(3))
+Multiply(np.int64(2))
+InitialPopulation({Everything(): np.float64(5.0)})
+Normal(sd=np.float32(0.3))
+Normal(sd=jnp.asarray(0.3))
+NegativeBinomial(dispersion=jnp.asarray(10.0))
+
+# --- time-varying helpers keep the stage of their argument ----------------------------------
+tv_rate: RateOps[Step] = linear(Time(), [0.0, 10.0], [1.0, 2.0])
+TransitionFlow("f", Everything(), Everything(), linear(Time(), [0.0, 10.0], [1.0, 2.0]))
+InitialPopulation({Everything(): linear(b, [0.0, 10.0], [1.0, 2.0])})

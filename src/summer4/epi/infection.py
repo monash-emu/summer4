@@ -12,6 +12,7 @@ from summer4.epi.mixing import MixingMatrix
 from summer4.flows._stage_markers import Step
 from summer4.flows.rates import (
     Capture,
+    Number,
     RateOps,
     as_rate,
     register_rate_eval,
@@ -55,7 +56,7 @@ class custom_kind:
     fn: Callable[..., Any]
     args: tuple[RateOps[Step], ...]
 
-    def __init__(self, fn: Callable[..., Any], *args: RateOps[Step] | float) -> None:
+    def __init__(self, fn: Callable[..., Any], *args: RateOps[Step] | Number) -> None:
         if not callable(fn):
             raise TypeError(
                 f"custom_kind needs a function as its first argument, got {type(fn).__name__}."
@@ -312,11 +313,11 @@ class ForceOfInfection(RateOps[Step]):
         group_by: Property | None = None,
         mixing: MixingMatrix | None = None,
         kind: FOIKindArg = FOIKind.FREQUENCY,
-        contact_rate: RateOps[Step] | float = 1.0,
+        contact_rate: RateOps[Step] | Number = 1.0,
         denominator: Selector | None = None,
         infectiousness: InfectiousnessArg = None,
         normalize_infectiousness: InfectiousnessNormalizeArg = None,
-        exponent: RateOps[Step] | float | None = None,
+        exponent: RateOps[Step] | Number | None = None,
     ) -> None:
         resolved_kind: FOIKind | custom_kind
         if isinstance(kind, custom_kind):

@@ -46,12 +46,14 @@ if TYPE_CHECKING:
     from summer4.results.output import Output
     from summer4.results.plan import Quantity
 
+# What ``as_rate`` turns into a constant: Python and NumPy scalars and arrays (not a JAX array).
+type Number = float | np.generic | np.ndarray[Any, Any]
 type Operand = float | np.ndarray[Any, Any] | np.generic | jax.Array
 # A value already evaluated (not a rate node): the helpers apply the function to it at once.
 type EvaluatedValue = np.ndarray[Any, Any] | jax.Array | GroupedRate | PropertyData
 type FlowReduce = Literal["identity", "sum"] | tuple[Literal["sum_by"], str]
 type Adjustment = Multiply | Overwrite | Transform
-type AdjustSpec = Sequence[Adjustment | RateOps[Step] | float] | None
+type AdjustSpec = Sequence[Adjustment | RateOps[Step] | Number] | None
 
 
 class InterpKind(StrEnum):
@@ -962,7 +964,7 @@ class Multiply:
 
     def __init__(
         self,
-        value: RateOps[Step] | float,
+        value: RateOps[Step] | Number,
         where: Selector | None = None,
         precedence: int | None = None,
     ) -> None:
@@ -981,7 +983,7 @@ class Overwrite:
 
     def __init__(
         self,
-        value: RateOps[Step] | float,
+        value: RateOps[Step] | Number,
         where: Selector | None = None,
         precedence: int | None = None,
     ) -> None:
@@ -1002,7 +1004,7 @@ class Transform:
     def __init__(
         self,
         fn: Callable[..., Any],
-        *args: RateOps[Step] | float,
+        *args: RateOps[Step] | Number,
         where: Selector | None = None,
         precedence: int | None = None,
     ) -> None:
@@ -1198,6 +1200,8 @@ def _binary(op: str, left: object, right: object) -> Any:
 @overload
 def exp[S1: Post](arg: RateOps[S1]) -> RateOps[S1]: ...
 @overload
+def exp(arg: Quantity) -> RateOps[Post]: ...
+@overload
 def exp(arg: float) -> RateOps[Run]: ...
 @overload
 def exp(arg: Output) -> Output: ...
@@ -1210,6 +1214,8 @@ def exp(arg: object) -> Any:
 
 @overload
 def log[S1: Post](arg: RateOps[S1]) -> RateOps[S1]: ...
+@overload
+def log(arg: Quantity) -> RateOps[Post]: ...
 @overload
 def log(arg: float) -> RateOps[Run]: ...
 @overload
@@ -1224,6 +1230,8 @@ def log(arg: object) -> Any:
 @overload
 def tanh[S1: Post](arg: RateOps[S1]) -> RateOps[S1]: ...
 @overload
+def tanh(arg: Quantity) -> RateOps[Post]: ...
+@overload
 def tanh(arg: float) -> RateOps[Run]: ...
 @overload
 def tanh(arg: Output) -> Output: ...
@@ -1237,6 +1245,8 @@ def tanh(arg: object) -> Any:
 @overload
 def sqrt[S1: Post](arg: RateOps[S1]) -> RateOps[S1]: ...
 @overload
+def sqrt(arg: Quantity) -> RateOps[Post]: ...
+@overload
 def sqrt(arg: float) -> RateOps[Run]: ...
 @overload
 def sqrt(arg: Output) -> Output: ...
@@ -1249,6 +1259,8 @@ def sqrt(arg: object) -> Any:
 
 @overload
 def floor[S1: Post](arg: RateOps[S1]) -> RateOps[S1]: ...
+@overload
+def floor(arg: Quantity) -> RateOps[Post]: ...
 @overload
 def floor(arg: float) -> RateOps[Run]: ...
 @overload
@@ -1271,6 +1283,10 @@ def maximum[S1: Post](left: RateOps[S1], right: Operand) -> RateOps[S1]: ...
 @overload
 def maximum[S2: Post](left: Operand, right: RateOps[S2]) -> RateOps[S2]: ...
 @overload
+def maximum(left: Quantity, right: RateOps[Any] | Quantity | Operand) -> RateOps[Post]: ...
+@overload
+def maximum(left: RateOps[Any] | Operand, right: Quantity) -> RateOps[Post]: ...
+@overload
 def maximum(left: float, right: float) -> RateOps[Run]: ...
 @overload
 def maximum(left: Output, right: Output | EvaluatedValue | float) -> Output: ...
@@ -1289,6 +1305,10 @@ def minimum[S1: Post, S2: Post](left: RateOps[S1], right: RateOps[S2]) -> RateOp
 def minimum[S1: Post](left: RateOps[S1], right: Operand) -> RateOps[S1]: ...
 @overload
 def minimum[S2: Post](left: Operand, right: RateOps[S2]) -> RateOps[S2]: ...
+@overload
+def minimum(left: Quantity, right: RateOps[Any] | Quantity | Operand) -> RateOps[Post]: ...
+@overload
+def minimum(left: RateOps[Any] | Operand, right: Quantity) -> RateOps[Post]: ...
 @overload
 def minimum(left: float, right: float) -> RateOps[Run]: ...
 @overload
@@ -1312,6 +1332,20 @@ def clip[S2: Post, S3: Post](
 ) -> RateOps[S2 | S3]: ...
 @overload
 def clip[S3: Post](x: Operand, lo: Operand | None, hi: RateOps[S3]) -> RateOps[S3]: ...
+@overload
+def clip(
+    x: Quantity,
+    lo: RateOps[Any] | Quantity | Operand | None = None,
+    hi: RateOps[Any] | Quantity | Operand | None = None,
+) -> RateOps[Post]: ...
+@overload
+def clip(
+    x: RateOps[Any] | Operand, lo: Quantity, hi: RateOps[Any] | Quantity | Operand | None = None
+) -> RateOps[Post]: ...
+@overload
+def clip(
+    x: RateOps[Any] | Operand, lo: RateOps[Any] | Operand | None, hi: Quantity
+) -> RateOps[Post]: ...
 @overload
 def clip(
     x: Output,

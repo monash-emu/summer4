@@ -60,3 +60,33 @@ The union with `Operand` did not defeat the join. The fallback the plan allowed 
 - **`tests/conftest.py` is new** (none existed): it only holds `collect_ignore = ["typing"]`.
 - The typing test takes about 1 second with a warm mypy cache and about 6 seconds cold (including
   the ssh round trip), so it is not marked `slow`.
+
+## Fix round 1
+
+A review found public signatures narrower than the runtime. Annotations and tests only; no
+executable change in `src/`.
+
+- **Math helpers take a save spec.** `exp`, `log`, `tanh`, `sqrt`, `floor` gain an
+  `(arg: Quantity) -> RateOps[Post]` overload; `maximum`, `minimum` gain two (a `Quantity` on
+  either side); `clip` gains three (`Quantity` as `x`, `lo` or `hi`). They sit before the
+  evaluated-value overloads, so those do not shadow them.
+- **One alias for scalar slots**, beside `Operand` in `flows/rates.py`:
+  `type Number = float | np.generic | np.ndarray[Any, Any]`. It matches `as_rate`, which turns Python
+  and NumPy scalars into `Const` and a NumPy array into `Const` (0-d) or `ArrayConst`; it does not
+  accept a JAX array, so `Number` has none (`Operand`, for operators, does). It replaces bare
+  `float` in the flow `rate`s, `Multiply.value`, `Overwrite.value`, `Transform` and `custom_kind`
+  args, `AdjustSpec`, `SplitSpec`, `ForceOfInfection` `contact_rate` / `exponent`, and `BaseValue` /
+  `WeightSpec` (now `type` aliases: lazy, so the `TYPE_CHECKING`-only names are safe).
+  Likelihood `sd=` / `dispersion=` are `Number | jax.Array | Prior | RateOps[Run]`
+  (`resolve_scale` passes a traced JAX scalar through). `eval_closed` takes only `RateOps[Run]` at
+  run time (it raises `TypeError` otherwise), so it was left as it is.
+  Caveat: `InitialPopulation` values and split weights are typed `Number` as asked, but their
+  validators handle scalars only, so an array there is still rejected at run time.
+- **Time-varying helpers: achieved.** `linear`, `sigmoidal`, `step`, `piecewise`, `gaussian_pulse`
+  have an overload `[S: Post](arg: RateOps[S], <numbers>) -> Interp[S]` (or `GaussianPulse[S]`) and a
+  general `object` overload returning `Interp[Any]`; `Data.interp` is `Interp[Step]`. A rate among the
+  breakpoints or values still gives `Interp[Any]` (unchecked); this is in the CHANGELOG. Cases:
+  `linear(t, ...)` is rejected as an initial-population value; accepted as a flow rate.
+- **`tests/test_typed_stages.py`** now does `monkeypatch.chdir(ROOT)` before running mypy.
+- CHANGELOG step-43 entry lists every known gap.
+

@@ -30,7 +30,9 @@ def test_typing_cases_exist() -> None:
 
 
 @pytest.mark.parametrize("case", CASES, ids=lambda path: path.name)
-def test_typing_case_checks_clean_under_strict(case: Path) -> None:
+def test_typing_case_checks_clean_under_strict(case: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The project config's mypy_path ("src") is relative to the working directory.
+    monkeypatch.chdir(ROOT)
     stdout, stderr, status = mypy_api.run(
         ["--strict", "--config-file", str(ROOT / "pyproject.toml"), str(case)]
     )

@@ -36,6 +36,7 @@ from summer4.epi.calibration.likelihoods import NegativeBinomial, Normal
 from summer4.epi.infection import custom_kind
 from summer4.flows import Post, Run, Step
 from summer4.flows.rates import BinOp, RateOps, UnaryOp
+from summer4.timevarying import linear
 
 
 def fn(*args: Any) -> Any:
@@ -106,3 +107,6 @@ def reject_cases(outputs: OutputSet) -> None:
 
     # Save specs are post-stage.
     TransitionFlow("f", Everything(), Everything(), Compartments() + b)  # type: ignore[arg-type]
+    # A time-varying helper over time is a step-stage rate.
+    ramp = linear(t, [0.0, 10.0], [1.0, 2.0])
+    InitialPopulation({Everything(): ramp})  # type: ignore[dict-item]

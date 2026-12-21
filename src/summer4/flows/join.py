@@ -11,7 +11,7 @@ from numpy.typing import NDArray
 
 from summer4.flows._stage_markers import Step
 from summer4.flows.edges import EdgeMap, EdgeRoles
-from summer4.flows.rates import Const, RateOps, _rate_bytes, as_rate
+from summer4.flows.rates import Const, Number, RateOps, _rate_bytes, as_rate
 from summer4.properties import Property, Trait
 from summer4.propertymap import PropertyMap
 from summer4.selectors import (
@@ -32,7 +32,7 @@ _NA: int = -1
 _SPLIT_TOL: float = 1e-9
 
 type SplitValue = float | RateOps[Any]
-type SplitSpec = Mapping[Property | str, Mapping[str, float | RateOps[Step]]]
+type SplitSpec = Mapping[Property | str, Mapping[str, Number | RateOps[Step]]]
 type NormalizedSplit = dict[str, dict[str, SplitValue]]
 
 

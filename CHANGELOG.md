@@ -21,7 +21,13 @@ Narrative release notes for the documentation site live in
   Documented limits: the error code depends on context (`[operator]` for an inline operator,
   `[arg-type]` through a variable); a post-op on a run-stage receiver (`Param("b").rolling(7)`) is
   still caught only at run time; `np.sin(expr)` is `Any` (a NumPy-stub limit); a `defer` call with
-  save-spec arguments is typed post-stage; `TableInterp` is typed `RateOps[Step]` whatever its `arg`.
+  save-spec arguments is typed post-stage; `TableInterp` is typed `RateOps[Step]` whatever its `arg`;
+  an array beside a rate in `maximum` / `minimum` / `clip` type-checks at any stage (the runtime still
+  rejects it for a run or step rate); the operators on save specs (`Compartments() + x`) take an
+  unchecked operand. The time-varying helpers (`linear`, `sigmoidal`, `step`, `piecewise`,
+  `gaussian_pulse`) carry the stage of their `arg` when the other arguments are numbers; with a rate
+  among the breakpoints or values the result is `Interp[Any]`, so its stage is unchecked.
+  Scalar slots accept every number a rate slot takes at run time (`np.float32`, `np.int64`, arrays).
 - `posterior_runs` keeps outputs that are not one time series (roadmap step 54): a time-free output
   (`ref.integrate()`, `ref.at(t)`) or an array-valued one (`ref.array()`, `ref.scalar()`, a
   parameter-only output such as R0) is returned in `PosteriorRuns.arrays` (`(draw, ...)` per

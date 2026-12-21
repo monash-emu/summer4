@@ -9,9 +9,18 @@ cache entry.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, overload
 
-from summer4.flows.rates import Const, GaussianPulse, Interp, InterpKind, RateOps, as_rate
+from summer4.flows._stage_markers import Post
+from summer4.flows.rates import (
+    Const,
+    GaussianPulse,
+    Interp,
+    InterpKind,
+    Number,
+    RateOps,
+    as_rate,
+)
 
 __all__ = [
     "GaussianPulse",
@@ -43,6 +52,12 @@ def _as_values(values: Sequence[object]) -> tuple[RateOps[Any], ...]:
     return tuple(as_rate(v) for v in values)
 
 
+@overload
+def linear[S: Post](
+    arg: RateOps[S], breakpoints: Sequence[Number], values: Sequence[Number]
+) -> Interp[S]: ...
+@overload
+def linear(arg: object, breakpoints: Sequence[object], values: Sequence[object]) -> Interp[Any]: ...
 def linear(
     arg: object,
     breakpoints: Sequence[object],
@@ -66,6 +81,18 @@ def linear(
     return Interp(kind=InterpKind.LINEAR, breakpoints=bps, values=vals, arg=as_rate(arg))
 
 
+@overload
+def sigmoidal[S: Post](
+    arg: RateOps[S],
+    breakpoints: Sequence[Number],
+    values: Sequence[Number],
+    *,
+    sharpness: float = 1.0,
+) -> Interp[S]: ...
+@overload
+def sigmoidal(
+    arg: object, breakpoints: Sequence[object], values: Sequence[object], *, sharpness: float = 1.0
+) -> Interp[Any]: ...
 def sigmoidal(
     arg: object,
     breakpoints: Sequence[object],
@@ -100,6 +127,12 @@ def sigmoidal(
     )
 
 
+@overload
+def step[S: Post](
+    arg: RateOps[S], breakpoints: Sequence[Number], values: Sequence[Number]
+) -> Interp[S]: ...
+@overload
+def step(arg: object, breakpoints: Sequence[object], values: Sequence[object]) -> Interp[Any]: ...
 def step(
     arg: object,
     breakpoints: Sequence[object],
@@ -124,6 +157,14 @@ def step(
     return Interp(kind=InterpKind.STEP, breakpoints=bps, values=vals, arg=as_rate(arg))
 
 
+@overload
+def piecewise[S: Post](
+    arg: RateOps[S], breakpoints: Sequence[Number], values: Sequence[Number]
+) -> Interp[S]: ...
+@overload
+def piecewise(
+    arg: object, breakpoints: Sequence[object], values: Sequence[object]
+) -> Interp[Any]: ...
 def piecewise(
     arg: object,
     breakpoints: Sequence[object],
@@ -133,6 +174,14 @@ def piecewise(
     return step(arg, breakpoints, values)
 
 
+@overload
+def gaussian_pulse[S: Post](
+    arg: RateOps[S], centre: Number, width: Number, height: Number
+) -> GaussianPulse[S]: ...
+@overload
+def gaussian_pulse(
+    arg: object, centre: object, width: object, height: object
+) -> GaussianPulse[Any]: ...
 def gaussian_pulse(
     arg: object,
     centre: object,
