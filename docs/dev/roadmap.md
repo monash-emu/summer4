@@ -315,7 +315,7 @@ core on import, and parallel MCMC chains when the devices allow.
 | 34 | L | CP5 | `feat/named-callables` | `plans/unified-lazy-idiom.plan.md` | Step 34 | done | CX7 |
 | 35 | L | CP5 | `fix/rate-children-fold` | `plans/unified-lazy-idiom.plan.md` | Step 35 | done | CX29 |
 | 36 | M | CP6 | `feat/stage-lattice` | `plans/phase-m-revised.plan.md` | Step 36 | done | — |
-| 37 | M | CP6 | `feat/post-stage-nodes` | `plans/phase-m-revised.plan.md` | Step 37 | planned | — |
+| 37 | M | CP6 | `feat/post-stage-nodes` | `plans/phase-m-revised.plan.md` | Step 37 | done | — |
 | 38 | M | CP6 | `feat/outputset-on-rate-nodes` | `plans/phase-m-revised.plan.md` | Step 38 | planned | CX30 |
 | 39 | M | CP6 | `feat/shared-nodes-and-fields` | `plans/unified-lazy-idiom.plan.md` | Step 39 | done | — |
 | 40 | M | CP6 | `feat/save-expressions` | `plans/save-expressions.plan.md` | Part C | done | CX32 |
@@ -2780,6 +2780,9 @@ Set step 36 `done`, step 37 `next`.
 
 ## Step 37 — `feat/post-stage-nodes`
 
+**Landed:** feat/post-stage-nodes, PR #97 (into `integrate/phase-m`), 2026-12-21.
+**Worker:** Claude sonnet; checker opus; attempts 1 (sonnet).
+
 ### Summary
 
 Post-solve quantities become `RateOps` nodes in a new `results/expr.py`: `Saved`, `OutputRef`,
@@ -2859,6 +2862,49 @@ deleted, leaving one expression language. This is a refactor: every spelling tha
 for free (a parameter-only output such as `outputs["r0"] = Param("b") / Param("g")` among them). Post-op methods move to
 `RateOps`, and `Param("x")["at"]` is the path escape for the names they take. It lands on
 `feat/outputset-on-rate-nodes` and closes `CX30`.
+
+### What the previous worker left you
+
+Step 37 landed as planned (PR #97): `results/expr.py` holds `Saved`, `OutputRef`, `PostOp`,
+`PostValue`, `as_post`, `apply_deferred`, `OUTPUT_CALLS`, `POST_METHODS` and `eval_post`. Its
+checker left these for you. **Each one overrides the plan's step 38 text where they differ.**
+
+1. **`as_post` must pass every plain value through unchanged.** Today `_coerce` hands a
+   number or array to the evaluation exactly as written. Step 37's `as_post` sends floats and
+   ndarrays through `as_rate`, which turns an ndarray into a float64 `ArrayConst` (so an integer
+   index array or a boolean mask passed to `defer` loses its dtype) and a `np.float32` into a
+   Python float. Change `as_post` to: a `RateOps` as is; a save spec → `Saved`; **any other
+   value `_is_numeric` accepts → `PostValue`**; otherwise the `TypeError`. `as_rate` is no
+   longer called from `as_post`. Update the step 37 tests that pinned the old order.
+2. **Coerce with `as_post` wherever a post operand is involved.** The `RateOps` dunders, the
+   ufunc dispatch, `_unary` / `_binary` / `clip` and `Defer`'s arguments all coerce with
+   `as_rate` today, so `Saved(x) * 2` becomes `Const(2.0)`, `Saved(x) * jnp.ones(3)` raises, and
+   `Defer(f, ref, 3)` passes `3.0`. The plan's one coercion rule (Do 5) covers the first four.
+   For `Defer`: the `defer(...)` wrapper applies `as_post` to every argument when any argument
+   is post-stage or a save spec, and `Defer.__init__` must not re-coerce a `RateOps` it is
+   given. Test the natural spellings: `ref ** 2`, `ref * jnp.ones(n)`, `ref + np.arange(n)`
+   (integer array), and a deferred function receiving `3`, `True`, an integer ndarray and a
+   `np.float32` unchanged (type and dtype).
+3. **Parity must cover more than values.** `tests/test_post_nodes.py` compares data only. When
+   you turn its rows into value tests, also assert for each row whether the result is an
+   `Output` or an array, and for an `Output` its `times`, `dims` and dtype.
+4. **`Saved` reports no children**, so `_field_paths` and `_flow_refs` do not see inside
+   `Saved(SavedExpr(expr))`. `OutputSet._leaves` collects the `SavedExpr`, and the solve's save
+   plan reads its flows (`SavePlan.flow_reads`), so nothing needs to change for the solve. If
+   you add any walk that needs the parameters or flows an output reads, walk `SavedExpr.expr`
+   too.
+5. `PostOp` uses dataclass equality, so comparing or hashing one whose `args` hold an ndarray
+   raises. Declare `PostOp` with `eq=False` (identity equality, as `PostValue` has); nothing
+   needs structural equality of post nodes, and the lift memo and `eval_post`'s memo are keyed
+   by identity.
+6. `eval_post` calls `rate_stage(node)` at every node, which re-walks the subtree each time
+   (quadratic in depth). Keep one `dict[int, Stage]` per `eval_post` call, beside the memo.
+7. Minor, accept: `PostOp` evaluates its arguments before checking the receiver, so with
+   `params=None` a `with_values(<parameter expression>)` on a non-`Output` receiver reports the
+   missing parameters first. And `Defer` passes keyword arguments in sorted order.
+
+Everything runs on the laptop: `/Users/s/dev/EMU/worktrees/laptop-run.sh <worktree> <pixi task>`.
+`pixi run test` takes about 13 minutes there (1291 tests).
 
 ### Worker
 
