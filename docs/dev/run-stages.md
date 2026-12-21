@@ -63,11 +63,15 @@ subtype of `Post`, so mypy refuses a later stage in an earlier slot.
 | `InitialPopulation` base values and weights, `eval_closed`, likelihood `sd=` / `dispersion=` | run | `ValueError` at `compile` or at first use (step, post) |
 | `OutputSet` entry (`outputs[name] = expr`) | run, step, post | nothing |
 
-Two limits of the types, both listed in the CHANGELOG entry for step 43: the error code differs
-with how an expression is written (`[operator]` inline, `[arg-type]` through a variable,
-`[dict-item]` inside a dict), and a few arguments are unchecked statically (an expression that
-is `Any`, a `defer` call with save-spec arguments, an array beside a rate in `maximum` /
-`minimum` / `clip`). The runtime checks are unchanged and still run.
+The error code differs with how an expression is written (`[operator]` inline, `[arg-type]`
+through a variable, `[dict-item]` inside a dict). A `defer` call has three overloads: only numbers
+and arrays give `Defer[Run]`, rate arguments of one stage `S` give `Defer[S]`, and a save-spec
+argument gives `Defer[Post]`, so it is checked as post-stage. Some gaps remain, listed in the
+CHANGELOG entry for step 43: a post-op on a run-stage receiver (`Param("b").rolling(7)`) is caught
+only at run time; `TableInterp` is fixed at step stage whatever its `arg`; the time-varying helpers
+(`linear`, `sigmoidal`, `step`, `piecewise`, `gaussian_pulse`) are stage-checked only when their
+other arguments are numbers; an expression that is `Any` and an array beside a rate in `maximum` /
+`minimum` / `clip` are unchecked. The runtime checks are unchanged and still run.
 
 ## The post stage
 
@@ -91,9 +95,9 @@ above it is the post-stage expression. A subtree that is a post-op on a step exp
 (`(Param("b") * Time()).cumulative_integral()`) is a `PostOp` over a saved leaf. A shared node
 object is lifted once.
 
-`eval_post(expr, result=, params=, key_for=, computed=, memo=)` evaluates a post-stage tree
+`eval_post(expr, result=, params=, key_for=, computed=, memo=, stages=)` evaluates a post-stage tree
 against the solved `Result`. `key_for` maps a save spec to its key in the result, `computed`
-holds the outputs an `OutputRef` may read, and `memo` is one fresh dict per evaluation that keeps
+holds the outputs an `OutputRef` may read, `stages` is an optional map from node id to stage (it is computed when left out), and `memo` is one fresh dict per evaluation that keeps
 the value of every interior node by identity, so a node object used by two outputs runs once.
 `OutputSet.evaluate` is the caller; users go through `cm.run(..., outputs=)` or
 `outputs.evaluate(result, params)`.

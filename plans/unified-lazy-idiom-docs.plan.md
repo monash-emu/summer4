@@ -53,3 +53,16 @@ Documentation only: nothing under `src/` or `tests/` changes.
   gradient with respect to `k` is not zero.
 - **F.** mypy's own output for three one-line mistakes, one error each, with the stage in the message;
   nothing is executed.
+
+## Fix round 1
+
+Wording corrections from the claim-by-claim review (docs and notebooks only; nothing under `src/` or `tests/`):
+
+- Phase M's range is "roadmap steps 36 to 44, 53 and 54" in `rate-expressions.md`, notebook 27 (twice) and the CHANGELOG.
+- `rate-expressions.md`: parameters, time, state and `outputs.ref(...)` are `RateOps`; a save spec becomes a `Saved` leaf once an operator, NumPy function or post-op is applied.
+- CHANGELOG: `derived_fn` / `derived_refs` went in steps 40 and 41, InitialPopulation callables in step 48; `eval_closed` raises when called.
+- A post-op on any parameter-only (run-stage) expression raises `TypeError` at run time (`Param("b").rolling(7)`); mypy does not catch it. Reworded in `rate-expressions.md` (twice) and the CHANGELOG.
+- `rate-expressions.md` "What it leaves out": added the interpolation or pulse node that also reads outputs (`OutputSet._lift` `TypeError`); the post-op list now includes `between`, `reduce_by`, `resample`; item 3 of the recommendation stands alone.
+- `run-stages.md`: `defer` overloads described (a save-spec argument gives `Defer[Post]`), the typing gaps now match the CHANGELOG, `eval_post` shows `stages=`.
+- Notebook 27: run time, "can be learned (it has a gradient)", five outputs saved and four compared, "separate named output", save spec and post-op defined in section B; unused `Everything` and `InitialPopulation` imports and the duplicate `PropertyData` import removed.
+- `docs/roadmap.md`: "refuses ... with a clear message" (no claim about when). Guide notebook 04: plain lead-in for "What the idiom does not cover".

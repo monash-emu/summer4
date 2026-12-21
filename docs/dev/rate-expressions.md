@@ -256,11 +256,13 @@ An `OutputSet` holds the same `RateOps` nodes as a flow rate, with a third stage
 the solve (`run < step < post`). `outputs.ref(name)` and a chain on a save spec
 (`Compartments().sum_by()`) are post-stage nodes. They take the post-op methods of
 `RateOps` (`select`, `sum_by`, `rolling`, `cumsum`, `cumulative_integral`, `midpoint`,
-`integrate_intervals`, `integrate`, `at`, `at_times`, `array`, `scalar`, `with_values`),
+`integrate_intervals`, `integrate`, `at`, `at_times`, `array`, `scalar`, `with_values`,
+`between`, `reduce_by`, `resample`),
 arithmetic, NumPy ufuncs and `defer`; a plain number or array combined with one reaches the
 evaluation as written. A post-op works on any expression that changes over the run, so
-`(Param("b") * Time()).cumulative_integral()` is valid; only a post-op on a constant raises
-`TypeError`.
+`(Param("b") * Time()).cumulative_integral()` is valid. A post-op on a parameter-only (run-stage)
+expression raises `TypeError` at run time, for example `Param("b").rolling(7)`; mypy does not
+catch it.
 Because those names are methods, a parameter path that ends in one is written
 `Param("x")["at"]`. When a value is assigned, each largest step-stage subtree is saved by the
 solve and the rest is evaluated after it; a parameter-only expression is stored as it is and
@@ -384,7 +386,7 @@ choose if JAX gave us the option.
 ## The unified idiom
 
 The question this page started with was whether a better compute graph could keep the benefits
-of typed nodes. The answer that landed (Phase M, roadmap steps 36 to 54) is not computegraph
+of typed nodes. The answer that landed (Phase M, roadmap steps 36 to 44, 53 and 54) is not computegraph
 and not tracing. It is one expression type, `RateOps`, used for rates and for outputs, with the
 stage of each node part of the type. The decision history above is why the nodes are typed; this
 section is what they became.
@@ -409,8 +411,10 @@ flow rate takes run and step; an initial population and a likelihood scale take 
 What an expression can read is a leaf. `Param("b")` and `field_refs(Params(), Schema)` read
 parameters, and `Time()`, `Reduce(...)`, `FlowRef` and `StateArray()` read the solve. The save
 specs (`Compartments(...)`, `FlowMass(...)`) and `outputs.ref(name)` read what the solve saved.
-They are all `RateOps`, so one operator surface (`+ - * / **`, NumPy ufuncs, `exp`, `clip`,
-indexing with `expr[key]`) applies to all of them. A save spec takes the operators too:
+Parameters, time, state and `outputs.ref(...)` are `RateOps`. A save spec is not, but it
+becomes a `Saved` leaf as soon as an operator, a NumPy function or a post-op is applied to it, so
+one operator surface (`+ - * / **`, NumPy ufuncs, `exp`, `clip`, indexing with `expr[key]`)
+applies to all of them. A save spec takes the operators too:
 `2 * FlowMass("inf")` and `Param("b") * FlowMass("inf")` build expressions.
 
 ### Lifting
@@ -453,8 +457,8 @@ Three warts are worth knowing; none is fought:
 1. **The error code depends on context.** An operator written inline in a slot is reported as
    `[operator]`, through a variable as `[arg-type]`, and inside a dict as `[dict-item]`.
 2. **A post-op on a run-stage receiver is not a type error.** `Param("b").rolling(7)` type-checks,
-   because `RateOps[Run]` is a subtype of `RateOps[Post]`. The runtime check (only a constant
-   raises) stays.
+   because `RateOps[Run]` is a subtype of `RateOps[Post]`. The runtime check stays: a post-op on a
+   parameter-only (run-stage) expression raises `TypeError` at run time.
 3. **`np.sin(expr)` is `Any`**, a NumPy-stub limit. Write `exp(expr)` or `defer(jnp.sin)(expr)`
    when the stage should be checked.
 
@@ -473,7 +477,12 @@ These are named in `futureplans/` and are not supported:
 - `np.sum` / `np.cumsum` and other array functions on an output expression (use the methods:
   `.sum_by()`, `.cumsum()`);
 - a lazy maximum or peak;
-- a saved expression grouped by more than one property, or per compartment or per edge.
+- a saved expression grouped by more than one property, or per compartment or per edge;
+- a time-, state- or flow-dependent part saved from underneath an interpolation or pulse node that
+  also reads outputs (for example `linear(outputs.ref("x"), ...)` whose other arguments depend on
+  time). Assigning it raises `TypeError` ("Cannot save the time-, state- or flow-dependent part of
+  this output under a ... node that also reads other outputs"). Assign that part to its own output
+  and read it with `outputs.ref(...)`.
 
 Two flows cannot be subtracted per edge (`FlowMass("a") - FlowMass("b")` on different flows);
 sum each flow first.
@@ -499,8 +508,8 @@ alignment exist at all, and none of those survive a generic `Function`.
    aliases; value-keyed digests and staging are unchanged.
 3. **Done (step 35, CX29).** `rate_children(expr)` in `summer4.flows.rates` is the one
    child walk. `_flow_refs`, `_field_paths`, `_collect_capture_meta`, `rate_stage` and
-   `build_hoist_table` fold over it. It uses the existing name `__rate_children__`
-   rather than `__children__`. The extension dunders now needed are `__rate_bytes__`,
+   `build_hoist_table` fold over it. A node names its children with the
+   `__rate_children__` method. The extension dunders now needed are `__rate_bytes__`,
    plus `__rate_children__` for any node with rate-expression children.
    `ForceOfInfection` defines `__rate_children__`, so a `FlowRef` under it is ordered
    and its parameter-only children hoist.
