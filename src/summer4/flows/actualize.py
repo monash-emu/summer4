@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
@@ -67,7 +68,7 @@ class TransitionEdges:
     dest_idx: NDArray[np.int32]
     weight: NDArray[np.float64]
     scale: NDArray[np.float64]
-    rate: RateOps
+    rate: RateOps[Any]
     absolute: bool
     adjust: tuple[Adjustment, ...]
     adjust_masks: tuple[NDArray[np.bool_] | None, ...]
@@ -100,7 +101,7 @@ class ExitEdges:
     src_idx: NDArray[np.int32]
     weight: NDArray[np.float64]
     scale: NDArray[np.float64]
-    rate: RateOps
+    rate: RateOps[Any]
     absolute: bool
     adjust: tuple[Adjustment, ...]
     adjust_masks: tuple[NDArray[np.bool_] | None, ...]
@@ -124,7 +125,7 @@ class EntryEdges:
     dest_idx: NDArray[np.int32]
     weight: NDArray[np.float64]
     scale: NDArray[np.float64]
-    rate: RateOps
+    rate: RateOps[Any]
     absolute: bool
     adjust: tuple[Adjustment, ...]
     adjust_masks: tuple[NDArray[np.bool_] | None, ...]
@@ -328,7 +329,7 @@ def _bind_adjust_masks(
     return tuple(masks)
 
 
-def _sum_over_property_name(expr: RateOps) -> str | None:
+def _sum_over_property_name(expr: RateOps[Any]) -> str | None:
     """Property name for entry-weight grouping, if the rate is trait-aligned."""
     from summer4.flows.rates import BinOp, Capture, Reduce
 
@@ -517,7 +518,7 @@ def actualize(flow: FlowLike, pmap: PropertyMap, *, strict_pairing: bool = True)
     )
 
 
-def split_roots(flow: FlowEdges) -> tuple[RateOps, ...]:
+def split_roots(flow: FlowEdges) -> tuple[RateOps[Any], ...]:
     """Rate-valued split proportions of ``flow`` (empty for a static or no split)."""
     dyn = getattr(flow, "dynamic_split", None)
     return dyn.roots() if dyn is not None else ()

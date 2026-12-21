@@ -10,6 +10,7 @@ from typing import Any, cast
 import numpy as np
 from numpy.typing import NDArray
 
+from summer4.flows._stage_markers import Run
 from summer4.flows.actualize import (
     EntryEdges,
     ExitEdges,
@@ -290,7 +291,7 @@ def _eval_interp(
 
 
 def _eval_rate(
-    expr: RateOps,
+    expr: RateOps[Any],
     *,
     derived: Any,
     flow_values: Mapping[str, Any],
@@ -339,7 +340,7 @@ def _eval_rate(
 
 
 def _eval_rate_node(
-    expr: RateOps,
+    expr: RateOps[Any],
     *,
     derived: Any,
     flow_values: Mapping[str, Any],
@@ -357,7 +358,7 @@ def _eval_rate_node(
     from summer4.flows.rates import _RATE_EVALUATORS, ArrayConst, Capture
     from summer4.jax.propertydata import PropertyData
 
-    def child(node: RateOps) -> Any:
+    def child(node: RateOps[Any]) -> Any:
         return _eval_rate(
             node,
             derived=derived,
@@ -498,7 +499,7 @@ def _reject_post_roots(flow: FlowEdges) -> None:
 
     Post-solve outputs exist only after the solve, so no flow can read one.
     """
-    roots: list[RateOps] = [flow.rate]
+    roots: list[RateOps[Any]] = [flow.rate]
     for adj in flow.adjust:
         if isinstance(adj, (Multiply, Overwrite)):
             roots.append(adj.value)
@@ -514,7 +515,7 @@ def _reject_post_roots(flow: FlowEdges) -> None:
             )
 
 
-def eval_closed(expr: RateOps, derived: object) -> Any:
+def eval_closed(expr: RateOps[Run], derived: object) -> Any:
     """Evaluate a parameter-only rate expression against ``derived``.
 
     ``tanh(Param("s"))`` can multiply a flow and, once evaluated, a saved
@@ -664,7 +665,7 @@ def _align_rate(
 
 
 def _eval_aligned(
-    expr: RateOps,
+    expr: RateOps[Any],
     *,
     flow: FlowEdges,
     derived: Any,
@@ -768,7 +769,7 @@ def _apply_adjustments(
 def _dynamic_split_weight(
     static: Any,
     dyn: DynamicSplit,
-    eval_value: Callable[[RateOps], Any],
+    eval_value: Callable[[RateOps[Any]], Any],
     *,
     batch_shape: tuple[int, ...],
     name: str,
@@ -835,7 +836,7 @@ def _fuse_scatter_add(
     return _scatter_add(target, all_idx, all_vals)
 
 
-def _infer_over(expr: RateOps, pmap: PropertyMap) -> Property | None:
+def _infer_over(expr: RateOps[Any], pmap: PropertyMap) -> Property | None:
     """The property ``expr``'s value is grouped by, read from the expression; else ``None``.
 
     Grouped nodes are ``TableInterp`` (``over``), ``Reduce(group_by=)``,
@@ -874,7 +875,7 @@ def _infer_over(expr: RateOps, pmap: PropertyMap) -> Property | None:
             return None
 
 
-def _collect_capture_meta(expr: RateOps, pmap: PropertyMap) -> dict[str, tuple[Property, ...]]:
+def _collect_capture_meta(expr: RateOps[Any], pmap: PropertyMap) -> dict[str, tuple[Property, ...]]:
     """Walk a rate tree for captures: ``Capture`` nodes and nodes exposing ``__capture_meta__``.
 
     A plain ``Capture(name, inner)`` records the grouping inferred from
@@ -964,7 +965,7 @@ class SaveContext:
     derived: Any
     flows: Mapping[str, Any]
     captures: Mapping[str, GroupedRate] = field(default_factory=dict)
-    evaluate: Callable[[RateOps], Any] | None = None
+    evaluate: Callable[[RateOps[Any]], Any] | None = None
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -1246,7 +1247,7 @@ class CompiledModel:
             y_out = y_boxed
             dy_out = dy
 
-        def evaluate(expr: RateOps) -> Any:
+        def evaluate(expr: RateOps[Any]) -> Any:
             return _eval_rate(
                 expr,
                 derived=derived,

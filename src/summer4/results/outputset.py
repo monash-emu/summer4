@@ -21,6 +21,7 @@ import string
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
+from summer4.flows._stage_markers import Post
 from summer4.flows.rates import BinOp, Defer, Item, RateOps, UnaryOp, rate_children
 from summer4.properties import Property, Trait
 from summer4.results.expr import (
@@ -49,12 +50,12 @@ if TYPE_CHECKING:
     from summer4.flows.stages import Stage
 
 
-def _ref_list(expr: RateOps) -> list[str]:
+def _ref_list(expr: RateOps[Any]) -> list[str]:
     """Names this expression reads, in walk order, without duplicates."""
     found: list[str] = []
     seen: set[int] = set()
 
-    def walk(node: RateOps) -> None:
+    def walk(node: RateOps[Any]) -> None:
         if id(node) in seen:
             return
         seen.add(id(node))
@@ -67,12 +68,12 @@ def _ref_list(expr: RateOps) -> list[str]:
     return found
 
 
-def _leaves(expr: RateOps) -> list[Quantity]:
+def _leaves(expr: RateOps[Any]) -> list[Quantity]:
     """The save specs this expression reads, in walk order (a shared node is walked once)."""
     found: list[Quantity] = []
     seen: set[int] = set()
 
-    def walk(node: RateOps) -> None:
+    def walk(node: RateOps[Any]) -> None:
         if id(node) in seen:
             return
         seen.add(id(node))
@@ -193,16 +194,18 @@ class OutputSet:
         if flow_values not in ("rate", "midpoint"):
             raise ValueError(f"flow_values must be 'rate' or 'midpoint', got {flow_values!r}.")
         self._order: list[str] = []
-        self._exprs: dict[str, RateOps] = {}
-        self._lifted: dict[int, tuple[RateOps, RateOps]] = {}
+        self._exprs: dict[str, RateOps[Post]] = {}
+        self._lifted: dict[int, tuple[RateOps[Any], RateOps[Post]]] = {}
         self._hidden: set[str] = set()
         self.flow_values: FlowValues = flow_values
         self.naming: Naming = naming
 
-    def __setitem__(self, name: str, value: Quantity | RateOps) -> None:
+    def __setitem__(self, name: str, value: Quantity | RateOps[Post]) -> None:
         self.set(name, value)
 
-    def set(self, name: str, value: Quantity | RateOps, *, keep: bool = True) -> RateOps:
+    def set(
+        self, name: str, value: Quantity | RateOps[Post], *, keep: bool = True
+    ) -> RateOps[Post]:
         """Assign ``name`` and return its expression; ``outputs[name] = value`` is ``keep=True``.
 
         ``value`` is a save spec (stored as a :class:`~summer4.results.expr.Saved` leaf)
@@ -223,7 +226,7 @@ class OutputSet:
         if not isinstance(name, str) or not name:
             raise ValueError(f"Output name must be a non-empty string, got {name!r}.")
         if isinstance(value, _SAVE_SPECS):
-            expr: RateOps = Saved(value)
+            expr: RateOps[Post] = Saved(value)
         elif isinstance(value, RateOps):
             expr = self._lift(value, {})
         else:
@@ -240,7 +243,7 @@ class OutputSet:
             self._hidden.add(name)
         return expr
 
-    def _lift(self, node: RateOps, stages: dict[int, Stage]) -> RateOps:
+    def _lift(self, node: RateOps[Any], stages: dict[int, Stage]) -> RateOps[Post]:
         """``node`` with each largest step-stage subtree replaced by ``Saved(SavedExpr(...))``.
 
         A node with nothing lifted beneath it is returned as the same object, and
@@ -251,7 +254,7 @@ class OutputSet:
         if hit is not None and hit[0] is node:
             return hit[1]
         stage = node_stage(node, stages)
-        rebuilt: RateOps
+        rebuilt: RateOps[Post]
         if stage == "run":
             rebuilt = node
         elif stage == "step":
@@ -301,7 +304,7 @@ class OutputSet:
     def _lift_value(self, value: Any, stages: dict[int, Stage]) -> Any:
         return self._lift(value, stages) if isinstance(value, RateOps) else value
 
-    def __getitem__(self, name: str) -> RateOps:
+    def __getitem__(self, name: str) -> RateOps[Post]:
         try:
             return self._exprs[name]
         except KeyError:
@@ -325,7 +328,7 @@ class OutputSet:
         """The names :meth:`evaluate` returns by default: those not assigned with ``keep=False``."""
         return tuple(name for name in self._order if name not in self._hidden)
 
-    def ref(self, name: str) -> RateOps:
+    def ref(self, name: str) -> RateOps[Post]:
         """Refer to a named output, including one assigned later.
 
         The result is a post-stage rate expression: it takes the post-ops
@@ -366,7 +369,7 @@ class OutputSet:
         by: By = (),
         naming: Naming | None = None,
         keep: bool = True,
-    ) -> RateOps:
+    ) -> RateOps[Post]:
         """Total size of the compartments matching ``where``, per save time.
 
         Stands for (summer2 ``request_output_for_compartments``)::
@@ -395,7 +398,7 @@ class OutputSet:
         side: Literal["source", "dest"] = "source",
         naming: Naming | None = None,
         keep: bool = True,
-    ) -> RateOps:
+    ) -> RateOps[Post]:
         """Total of ``flow`` over the edges whose source matches ``source`` and dest ``dest``.
 
         Stands for (summer2 ``request_output_for_flow``)::
@@ -425,7 +428,7 @@ class OutputSet:
             parts.append(Source(source))
         if dest is not None:
             parts.append(Dest(dest))
-        base: RateOps = leaf
+        base: RateOps[Post] = leaf
         if parts:
             sel = parts[0] if len(parts) == 1 else parts[0] & parts[1]
             base = leaf.select(sel)
@@ -435,7 +438,7 @@ class OutputSet:
         self._fan_out(name, base, by, side=side, post=post, naming=naming, keep=keep)
         return expr
 
-    def aggregate(self, name: str, sources: Sequence[str], *, keep: bool = True) -> RateOps:
+    def aggregate(self, name: str, sources: Sequence[str], *, keep: bool = True) -> RateOps[Post]:
         """Sum of the named outputs ``sources``.
 
         Stands for (summer2 ``request_aggregate_output``)::
@@ -457,7 +460,7 @@ class OutputSet:
 
     def cumulative_integral(
         self, name: str, source: str, *, start: Any = None, keep: bool = True
-    ) -> RateOps:
+    ) -> RateOps[Post]:
         """Running integral of the rate ``source`` from ``start`` (a save time).
 
         Stands for (summer2 ``request_cumulative_output`` on a rate)::
@@ -469,7 +472,9 @@ class OutputSet:
         """
         return self.set(name, self.ref(source).cumulative_integral(start=start), keep=keep)
 
-    def cumsum(self, name: str, source: str, *, start: Any = None, keep: bool = True) -> RateOps:
+    def cumsum(
+        self, name: str, source: str, *, start: Any = None, keep: bool = True
+    ) -> RateOps[Post]:
         """Running sum of the amounts ``source`` from ``start`` (a save time).
 
         Stands for (summer2 ``request_cumulative_output`` on amounts)::
@@ -488,7 +493,7 @@ class OutputSet:
         *args: Any,
         keep: bool = True,
         **kwargs: Any,
-    ) -> RateOps:
+    ) -> RateOps[Post]:
         """``fn`` applied after the solve to outputs and parameters.
 
         Stands for (summer2 ``request_function_output``)::
@@ -511,7 +516,7 @@ class OutputSet:
     def fan_out(
         self,
         name: str,
-        expr: RateOps,
+        expr: RateOps[Any],
         by: By,
         *,
         side: Literal["source", "dest"] | None = None,
@@ -550,7 +555,7 @@ class OutputSet:
     def _fan_out(
         self,
         name: str,
-        expr: RateOps,
+        expr: RateOps[Any],
         by: By,
         *,
         side: Literal["source", "dest"] | None,
@@ -696,7 +701,7 @@ class OutputSet:
 
         computed: dict[str, Any] = {}
         returned_names = set(wanted)
-        memo: dict[int, tuple[RateOps, Any]] = {}
+        memo: dict[int, tuple[RateOps[Any], Any]] = {}
         stages: dict[int, Stage] = {}
         for name in order:
             value = eval_post(

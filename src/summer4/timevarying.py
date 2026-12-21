@@ -9,6 +9,7 @@ cache entry.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import Any
 
 from summer4.flows.rates import Const, GaussianPulse, Interp, InterpKind, RateOps, as_rate
 
@@ -23,7 +24,7 @@ __all__ = [
 ]
 
 
-def _as_breakpoints(breakpoints: Sequence[object]) -> tuple[RateOps, ...]:
+def _as_breakpoints(breakpoints: Sequence[object]) -> tuple[RateOps[Any], ...]:
     """Coerce breakpoints to rate nodes; enforce order when all are Const."""
     if not breakpoints:
         raise ValueError("breakpoints must be non-empty.")
@@ -36,7 +37,7 @@ def _as_breakpoints(breakpoints: Sequence[object]) -> tuple[RateOps, ...]:
     return pts
 
 
-def _as_values(values: Sequence[object]) -> tuple[RateOps, ...]:
+def _as_values(values: Sequence[object]) -> tuple[RateOps[Any], ...]:
     if not values:
         raise ValueError("values must be non-empty.")
     return tuple(as_rate(v) for v in values)
@@ -46,7 +47,7 @@ def linear(
     arg: object,
     breakpoints: Sequence[object],
     values: Sequence[object],
-) -> Interp:
+) -> Interp[Any]:
     """Linear interpolation of ``values`` at ``breakpoints``, evaluated at ``arg``.
 
     ``breakpoints`` and ``values`` may be floats or rate expressions
@@ -71,7 +72,7 @@ def sigmoidal(
     values: Sequence[object],
     *,
     sharpness: float = 1.0,
-) -> Interp:
+) -> Interp[Any]:
     """Piecewise sigmoidal blend between neighbouring knots.
 
     ``sharpness`` is summer2's curvature parameter: ``1.0`` is
@@ -103,7 +104,7 @@ def step(
     arg: object,
     breakpoints: Sequence[object],
     values: Sequence[object],
-) -> Interp:
+) -> Interp[Any]:
     """Right-continuous piecewise-constant function.
 
     ``len(values)`` must be ``len(breakpoints) + 1``. For breakpoints
@@ -127,7 +128,7 @@ def piecewise(
     arg: object,
     breakpoints: Sequence[object],
     values: Sequence[object],
-) -> Interp:
+) -> Interp[Any]:
     """Alias of :func:`step` — summer2's ``get_piecewise_function`` name."""
     return step(arg, breakpoints, values)
 
@@ -137,7 +138,7 @@ def gaussian_pulse(
     centre: object,
     width: object,
     height: object,
-) -> GaussianPulse:
+) -> GaussianPulse[Any]:
     """``height * exp(-0.5 * ((arg - centre) / width)**2)``.
 
     ``centre``, ``width`` and ``height`` may be rate expressions so they

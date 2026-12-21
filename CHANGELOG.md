@@ -13,6 +13,15 @@ Narrative release notes for the documentation site live in
 
 ### Added
 
+- Stage-typed rate expressions (roadmap step 43, closes `CX34`): `RateOps` is generic in its stage,
+  `RateOps[Run | Step | Post]`, with markers `Run`, `Step`, `Post` exported from `summer4.flows`. mypy
+  now rejects a post-solve expression in a flow rate, adjustment or split proportion, `Time()` in an
+  `InitialPopulation` or `eval_closed`, and a step-stage likelihood `sd=` or `dispersion=`; an
+  `OutputSet` slot takes any stage. Typing only: every runtime check stays and no behaviour changes.
+  Documented limits: the error code depends on context (`[operator]` for an inline operator,
+  `[arg-type]` through a variable); a post-op on a run-stage receiver (`Param("b").rolling(7)`) is
+  still caught only at run time; `np.sin(expr)` is `Any` (a NumPy-stub limit); a `defer` call with
+  save-spec arguments is typed post-stage; `TableInterp` is typed `RateOps[Step]` whatever its `arg`.
 - `posterior_runs` keeps outputs that are not one time series (roadmap step 54): a time-free output
   (`ref.integrate()`, `ref.at(t)`) or an array-valued one (`ref.array()`, `ref.scalar()`, a
   parameter-only output such as R0) is returned in `PosteriorRuns.arrays` (`(draw, ...)` per

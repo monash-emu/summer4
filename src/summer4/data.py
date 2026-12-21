@@ -104,7 +104,7 @@ class Data:
         kind: InterpKindArg = InterpKind.LINEAR,
         *,
         sharpness: float = 1.0,
-    ) -> Interp:
+    ) -> Interp[Any]:
         """Return an :class:`~summer4.flows.rates.Interp` over this series.
 
         Outside the observed range the interpolator clamps to the end value
@@ -226,7 +226,7 @@ class TableData:
         self,
         kind: InterpKindArg = InterpKind.LINEAR,
         *,
-        arg: RateOps | None = None,
+        arg: RateOps[Any] | None = None,
         sharpness: float = 1.0,
     ) -> TableInterp:
         """Return a :class:`~summer4.flows.rates.TableInterp` over this table.

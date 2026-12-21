@@ -21,6 +21,7 @@ from numpy.typing import NDArray
 
 from summer4.enums import coerce_strenum
 from summer4.epi.calibration.priors import Prior
+from summer4.flows._stage_markers import Run
 from summer4.flows.rates import RateOps, _lookup_path
 
 
@@ -94,7 +95,7 @@ class Normal:
     estival) or ``"sum"``.
     """
 
-    sd: Any
+    sd: float | Prior | RateOps[Run]
     aggregate: AggregateHowArg = AggregateHow.MEAN
 
     def __post_init__(self) -> None:
@@ -165,7 +166,7 @@ class NegativeBinomial:
     Matches estival's ``NegativeBinomialTarget`` mean/variance shape.
     """
 
-    dispersion: Any
+    dispersion: float | Prior | RateOps[Run]
     aggregate: AggregateHowArg = AggregateHow.MEAN
 
     def __post_init__(self) -> None:
